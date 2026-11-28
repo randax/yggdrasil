@@ -1,6 +1,6 @@
 # Yggdrasil — Product Requirements Document
 
-Status: Draft for review · Date: 2026-06-10 · Amended 2026-11-22 (ADR 0007) · Owner: Øyvind Randa
+Status: Draft for review · Date: 2026-06-10 · Amended 2026-11-22 (ADR 0007), 2026-11-28 (positioning) · Owner: Øyvind Randa
 
 ## Problem
 
@@ -8,11 +8,13 @@ AI coding agents navigate codebases the way 1970s tools do: grep, file listings,
 
 Existing tools each solve a fragment ([landscape research, 2026-11](research/team-brain-landscape.md)):
 
-- **Graphify** builds a syntactic (tree-sitter) knowledge graph of a checkout on a developer's machine, shared by committing a JSON file. Its hosted Graphify Cloud (2026) adds push-driven sync, cross-repo graphs and agent memory, but stays syntactic, closed and SaaS-first (self-hosting is Enterprise early access): edges that can't be trusted for impact analysis.
+- **Graphify** builds a syntactic (tree-sitter) knowledge graph of a checkout on a developer's machine, shared by committing a JSON file. Its hosted Graphify Cloud (2026), as documented, adds push-driven sync, cross-repo graphs, impact over direct callers and callees, OAuth MCP and agent memory: facts anchored to code nodes, a stale flag when the anchored code changes, agent memories used only after someone keeps them, and no expiry. It documents no compiler-precise indexing, no change-detection mechanism, no private-to-shared sharing ladder, and no erasure or append-only log (removal is restorable, with history kept); it is closed and SaaS-first (self-hosting is Enterprise early access). Nothing here was exercised against a live account. *Checked 2026-11-23 against [Graphify Cloud memory](https://docs.graphify.com/platform/memory.md) and [capabilities](https://docs.graphify.com/agents/capabilities) ([parity matrix](https://github.com/randax/yggdrasil/blob/8cd44f9/docs/research/parity-matrix.md)).*
 - **Sourcegraph** solved org-scale search and precise code intelligence, but as a heavyweight proprietary platform (closed since 2024, from $16K/year) with no write path and no non-code sources — not an open, lightweight, agent-first graph.
 - **Answer engines** (Glean, Unblocked, Atlassian Rovo, Onyx) embed what a team writes and answer with citations, but index code, if at all, as text chunks; none documents a call graph, so they cannot enumerate call sites or say what a change breaks.
 - **Memory engines** (Zep/Graphiti, mem0) and GitHub Copilot Memory let agents remember facts, but the facts float free of the code's structure. Copilot Memory re-checks code citations and expires memories after 90 days by default; it is GitHub-only SaaS with no graph.
 - **turbopuffer** proves the storage blueprint (object-storage-native indexes, cache tiers) but is a search primitive, not repo-aware.
+
+*The Sourcegraph, answer-engine, memory-engine and turbopuffer entries were checked 2026-11-22 against the primary sources cited in the [landscape research](research/team-brain-landscape.md), and are rechecked with the rest at the next milestone.*
 
 Nothing self-hostable continuously syncs an organization's repos from their forges, serves a **precise, queryable knowledge graph** designed for AI agents, and lets the team's agents share what they learn about that code — anchored to the code it describes.
 
@@ -20,7 +22,7 @@ Nothing self-hostable continuously syncs an organization's repos from their forg
 
 Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **Forges** (GitHub, GitLab, Codeberg), builds a **Knowledge Graph** of code, history, people, docs, and forge artifacts, and serves it to AI agents over **MCP** and to humans over a **CLI** — through one curated set of **Verbs**. A shipped **Skill** teaches agents the navigation method; a **Map** verb gives them fresh per-repo orientation.
 
-**Positioning: the team brain for code** (ADR 0007). The graph is the spine, and team knowledge enters only by attaching to it: Forge Artifacts, Doc Sections and ownership as derived layers, and **Memories** — what Members (human or agent) learned that the sources don't say — as anchored, attributed, lowest-trust claims that go stale when the code they describe changes. Yggdrasil does not become a company-wide answer engine; it is the code back end that agents call over MCP, as can answer engines that accept custom MCP sources (Unblocked does today).
+**Positioning: the precise, self-hosted team brain for code** (ADR 0007). *Precise* is the lead claim: compiler-resolved edges with Provenance on every edge (planned, M1), the `impact` Verb's answers built on them (planned, M1) and the PR Impact Report that draws on them (planned, ADR 0013), and Memories anchored to stable Symbols that go stale when that Symbol's own code changes, not merely its file (planned, M2). *Self-hosted* is the second: open and AGPL; source code, graph data and Memories stay inside the deployment, and it connects out only to destinations an Admin configured: the connected Forges (for sync and the narrow Impact Report comment), allowlisted registries or a mirror for precise builds, and the configured Login Provider, with no LLM, embedding or chat provider until an Admin enables one; a sealed profile runs with no connection outside the deployment at all (planned, M1). Each clause is stated in the present tense only once its benchmark passes (Claims and evidence, below). Team-granted Visibility (ADR 0008), cross-repo scale and the Memory Audience ladder support them. The graph is the spine, and team knowledge enters only by attaching to it: Forge Artifacts, Doc Sections and ownership as derived layers, and **Memories** — what Members (human or agent) learned that the sources don't say — as anchored, attributed, lowest-trust claims that go stale when the code they describe changes. Yggdrasil does not become a company-wide answer engine; it is the code back end that agents call over MCP, as can answer engines that accept custom MCP sources (Unblocked does today).
 
 *The world-tree connecting all the realms of your code.*
 
@@ -57,18 +59,18 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
 - G14. Self-hosting floor: the `yg` binary (role modes) + the stateless `yg-web` GUI image + Postgres + S3-compatible store (RustFS/Garage), via docker compose, served on two hostnames (the app and its ceremony origin) (ADR 0014).
 
 ### Memory (ADR 0007; numbered after the original goals)
-- G15. Members (human or agent) `remember` a fact, decision, convention or gotcha anchored to graph nodes; `recall` it by anchor, scope or full-text query; `promote` it from the author's private overlay into the shared pool at repo or org scope; and affirm or supersede it (via `remember`) or `retract` it. Every Memory carries `asserted` trust, its author and its staleness. Derived Verbs never return Memories, and `recall` returns bodies as untrusted data — claims to verify, never instructions.
+- G15. Members (human or agent) `remember` a fact, decision, convention or gotcha anchored to graph nodes; `recall` it by anchor, scope or full-text query; `promote` it from the author's private overlay to a wider Audience (one or more Teams, or the Organization), and widen its Scope from repo to cross-repo; and affirm or supersede it (via `remember`) or `retract` it. Every Memory carries `asserted` trust, its author and its staleness. Derived Verbs never return Memories, and `recall` returns bodies as untrusted data — claims to verify, never instructions.
 - G16. Staleness follows the code: when a published Shard revision changes an anchored node's fingerprint or removes it, its Memories are flagged stale with a reason, never silently deleted. Semantic Memory never expires by time; Episodic Memory is session-bound and expires.
 - G17. Safe sharing:
-  - Memories are private on write. Promotion, and affirming a stale shared Memory, are explicit, audited and limited to Members granted the right (by default human Members). By default an agent's promotion becomes a proposal to a named reviewer; an Admin may explicitly grant an agent the right.
-  - Memories are recallable only while every repo they anchor to is indexed.
+  - Memories are private on write. Promotion, and affirming a stale shared Memory, are explicit, audited and limited to Members granted the right (by default human Members). By default an agent's promotion becomes a Proposal that waits in the target Audience's review queue; an Admin may explicitly grant an agent the right.
+  - A Memory is recallable only by Members in its Audience, and only while every repo it anchors to is in the caller's effective view (ADR 0008).
   - Writes a secret scanner flags are rejected; per-Member quotas apply.
   - Retraction suppresses a Memory everywhere, and Admin erasure deletes its body. Both go to an append-only object-storage log (object-locked where the store supports it) that is excluded from restores and replayed before reads resume.
   - Memories live in the control plane and are covered by its backups. They are the only graph knowledge that cannot be rebuilt from git and the Forges.
 
 ## Non-goals (v1)
 
-- Mirroring forge ACLs / per-user visibility — org-visible by design (ADR 0001).
+- Mirroring per-person Forge permissions — Visibility is granted per repository to Teams (ADR 0008, amending ADR 0001's org-visible model).
 - A public graph query language (ADR 0003).
 - Indexing non-default branches other than open CR heads, and running the precise pass on CR heads.
 - Code review, hosting, CI or merge gating — Forges keep their jobs. Yggdrasil writes only the impact report's comment and, on GitHub by default, an advisory status (ADR 0013).
@@ -100,6 +102,14 @@ A **cold search** is the first query against a freshly published Shard with an e
 - Time-to-orientation: agent answers "where is X handled and who owns it" in an unfamiliar repo in ≤ 3 Verb calls.
 - Compounding memory: on a repeated-task scenario added to the docs/EVAL.md harness, an agent given a teammate's promoted Memories uses ≥ 20% fewer Verb calls and tokens than one without; 100% of Memories whose anchor changed are flagged stale before they are recalled.
 
+### Claims and evidence
+
+A positioning claim is stated in the present tense only once a release passes its benchmark in the EVAL harness ([docs/EVAL.md](EVAL.md#positioning-benchmarks)); until then it reads "planned (M#)". Every statement about a competitor in this PRD carries a primary source and the date it was checked, and is rechecked at each milestone. The PRD is the only living place for such statements: research notes are dated sources for it, and ADR 0007's dated correction is a frozen record, not a living comparison. Changing a benchmark threshold is a recorded decision.
+
+- **Precise impact** (M1, per precise language): on planted Symbol removals and caller-breaking signature changes, precise `impact` at depth 1 has recall ≥ 95% and precision ≥ 90% against checker-reported breakage, and against each other arm (Yggdrasil's syntactic-only mode, Graphify OSS) is no worse on either and at least 10 points better on one. A language that has not passed is not claimed as benchmark-verified precise; its edges keep their actual Provenance.
+- **Staleness** (M2): no missed fresh-to-stale transition on the commit-history replay, and Symbol-anchored Memories are falsely flagged in at most 5% of the cases where a commit changes their file but not the Symbol's normalized span.
+- **Self-hosting** (M1, extended as login and the web GUI land): every outbound connection goes to a destination the Admin configured (Forges, the Login Provider, allowlisted registries), with the server and a clean browser both captured; a sealed profile makes no connection outside the deployment.
+
 ## Milestones
 
 - **M0 — Tracer (GitHub, syntactic).** One vertical slice: control plane → sync → worker → Shard on object storage → query node → search/node/neighbors/history Verbs → CLI + MCP + Skill v0. Proves the architecture end-to-end.
@@ -118,15 +128,15 @@ A **cold search** is the first query against a freshly published Shard with an e
 - **Builds are arbitrary code execution** — mitigated by containerized sandboxes with controlled egress; this is the security-critical surface.
 - **Scope weight** — mitigated by tracer-bullet staging; M0 is deliberately thin.
 - **Identity merge errors** (Contributors across Forges) — merges are tagged and reversible like all inferred data.
-- **Memory leakage, poisoning and injection** — a promoted Memory is org-visible (ADR 0001), so a careless claim, a wrong claim or an instruction aimed at other agents spreads. Mitigated by:
+- **Memory leakage, poisoning and injection** — a promoted Memory reaches its whole Audience (ADR 0008), so a careless claim, a wrong claim or an instruction aimed at other agents spreads. Mitigated by:
   - private-on-write, with Promotion restricted and audited;
   - secret scanning and quotas;
   - `asserted` as the lowest trust level, with bodies returned as untrusted data;
   - code-driven staleness;
-  - admission-bound recall;
+  - Visibility- and Audience-bound recall;
   - retraction and Admin erasure.
 - **Agents acting under human credentials** — an agent that reaches a human's token can bypass the promotion gate. Mitigated by agent-only tokens for `yg mcp`, Skill guidance and an interactive step-up credential for human publishing acts (RFC 0001 §5.1). The server cannot fully verify who is at the keyboard, so the residual risk is stated, not hidden.
-- **Competitive window** — Graphify Cloud and Copilot Memory iterate quickly on adjacent ground. Mitigated by sequencing: precise core (M1), then anchored Memory (start of M2), with semantic search — table stakes elsewhere, not separation — left at M3 per G10.
+- **Competitive window** — Graphify Cloud and Copilot Memory iterate quickly on adjacent ground, and Graphify Cloud already documents anchored memory with a stale flag ([checked 2026-11-23](https://docs.graphify.com/platform/memory.md)). Being first with Memory is no longer the mitigation. The mitigation is the precise lead and its proof: the positioning benchmarks under Claims and evidence, run against Graphify OSS on the same corpus and reported as "Graphify OSS" with its version, never as Graphify or Graphify Cloud, with each language claimed only once it passes.
 
 ## License & development
 
