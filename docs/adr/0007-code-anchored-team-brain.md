@@ -29,14 +29,14 @@ Rejected:
 
 ## Correction (2026-11-28): Memory alone is no longer uncrowded
 
-The context above says Graphify Cloud's Memory has "undocumented staleness behaviour" and rejects scheduling Memory later because that "cedes the uncrowded position". Both rested on the landscape as surveyed on 2026-11-22. By 2026-11-23 Graphify Cloud's own documentation described facts "grounded when anchored to a code node that still resolves", a stale flag when "the code this refers to changed after it was saved", agent memories that stay suggestions until someone keeps them, and no expiry ([parity matrix](https://github.com/randax/yggdrasil/blob/8cd44f9/docs/research/parity-matrix.md), [resolution](https://github.com/randax/yggdrasil/issues/141)). Anchored Memory with a stale flag and a human gate is therefore not, by itself, a position no one holds.
+The context above says Graphify Cloud's Memory has "undocumented staleness behaviour" and rejects scheduling Memory later because that "cedes the uncrowded position". So does the statement that the research found the combination in no surveyed product. All three come from the landscape survey of 2026-11-22; a re-check on 2026-11-23 found that [Graphify Cloud's own documentation](https://docs.graphify.com/platform/memory.md) describes facts "grounded when anchored to a code node that still resolves", a stale flag when "the code this refers to changed after it was saved", agent memories that stay suggestions until someone keeps them, and no expiry ([parity matrix](https://github.com/randax/yggdrasil/blob/8cd44f9/docs/research/parity-matrix.md), [resolution](https://github.com/randax/yggdrasil/issues/141)). Anchored Memory with a stale flag and a human gate is therefore not, by itself, a position no one holds.
 
 The decision stands; its separation from Graphify Cloud rests on what that documentation does not show:
 
-- staleness from per-node content fingerprints computed by the precise pass, flagged in the Shard-swap transaction;
+- staleness from per-node content fingerprints (a Symbol's normalized defining span, not its file), checked in the Shard-swap transaction of every published revision, on Symbols whose identity stays stable across the syntactic and precise passes (RFC 0001 §5);
 - the Audience ladder (private overlay, Teams, Organization) with per-Audience promote rights and step-up;
 - the append-only retraction and erasure log;
 - recall filtered by Team-granted Visibility (ADR 0008);
 - self-hosting as the default deployment.
 
-Yggdrasil now leads with precision, then self-hosting, with Memory as part of the precise claim rather than its own seam (PRD positioning). Whether Memory still opens M2 now needs a reason other than an uncrowded position; that is left to milestone resequencing. From here on, this ADR and the others give only their own reasoning: comparisons with competitors live in the PRD, sourced and dated, and are rechecked each milestone.
+Yggdrasil now leads with precision, then self-hosting, with Memory as part of the precise claim rather than its own seam (PRD positioning). Whether Memory still opens M2 now needs a reason other than an uncrowded position; that is left to milestone resequencing. From here on, this ADR and the others give only their own reasoning: comparisons with competitors live in the PRD, sourced and dated, and are rechecked each milestone. This correction is a frozen record of 2026-11-28 and is not rechecked.

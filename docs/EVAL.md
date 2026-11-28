@@ -198,47 +198,92 @@ percentages are opening targets, to be tightened after the first baseline run.
 The PRD's lead claims (precise, self-hosted) are stated only once these pass
 on a release ([PRD, Claims and evidence](PRD.md#claims-and-evidence);
 [resolution](https://github.com/randax/yggdrasil/issues/141)). The
-thresholds are decided; changing one is a recorded decision. The harness is
-M1 work and grows with each precise language.
+thresholds are decided; changing one is a recorded decision. These are
+separate measurements from the ADR 0011 yardstick above, which scores
+response size against the precise transitive caller set; this section scores
+correctness against checker-reported breakage. Every run publishes its
+numbers per language and arm with the scripts, pinned versions, corpus
+manifest and raw outputs needed to reproduce it.
 
-### Impact against compiler ground truth
+### Impact against checker ground truth (M1, per precise language)
 
-- **Corpus**: pinned repos per precise language from the mid-size tier, each
-  with in-corpus dependents that build.
-- **Planted changes**: per language, a fixed set of breaking edits applied to
-  a provider: a removed Symbol, a changed signature, and a removed re-export
-  or export-map entry. Each edit is a commit on a scratch branch.
-- **Ground truth**: the dependents are compiled (or type-checked) against the
-  edited provider, and every call site the compiler reports broken is a
-  positive. Sites the compiler cannot see (reflection, dynamic dispatch it
-  does not resolve) are out of the key and reported separately.
-- **Arms**, all on the same corpus and edits: Yggdrasil's precise `impact`;
-  Yggdrasil's syntactic-only mode (precise layer disabled); and Graphify OSS,
-  run with its own CLI at a pinned version, its impact or callers output
-  mapped to `(path, line)` sites. Each arm's sites are matched to the key by
-  `(revision, path, line)`.
-- **Gates, per language**: precise recall ≥ 95% and precision ≥ 90%, and
-  precise recall at least 10 points above both other arms. A language that
-  fails is described as syntactic in every claim.
-- **Published**: the numbers per language and arm, with the scripts,
-  pinned versions and corpus manifest needed to reproduce them.
+- **Corpus**: for each M1 precise language, pinned repos from the mid-size
+  tier whose dependents are in the same repo (workspace members, internal
+  packages, tests). A cross-repo variant with pinned downstream repos is added
+  with M2's cross-repo edges.
+- **Checker**, pinned with its version and configuration per language:
+  `go vet` and `go build -gcflags=-e` (all errors) for Go; `tsc --noEmit` for
+  TypeScript; `cargo check` with each crate checked separately so resolution
+  errors in one cannot mask type errors in another for Rust; pyright in
+  strict mode for Python. A repo enters the corpus only if its baseline checks
+  clean. Plain JavaScript repos without a checker are excluded.
+- **Planted edits**: three classes per language (remove a Symbol, change a
+  signature so that every caller breaks, remove a re-export or export-map
+  entry), each applied to a provider Symbol chosen by a seeded random sample,
+  fixed before any arm runs, of at least 30 edits per class per language.
+- **Answer key**: for each edit, the set of Symbols that directly use the
+  edited Symbol and that the checker reports broken, found by mapping each
+  diagnostic to its enclosing Symbol at the pre-edit revision. A diagnostic
+  at an import is mapped to every use of that import in the file, so masking
+  by a broken import does not shrink the key. Uses the checker cannot see
+  (reflection, dynamic dispatch it does not resolve) are listed separately
+  and excluded from scoring; an arm reporting one is neither credited nor
+  charged. An edit whose key is empty is dropped and replaced from the
+  sample.
+- **Arms**, each queried at the pinned pre-edit revision for the pre-edit
+  Symbol or exported binding, with the checker run on the edited tree:
+  Yggdrasil's precise `impact` at depth 1; Yggdrasil's syntactic-only mode
+  (precise layer disabled), same Verb and depth; and Graphify OSS at a pinned
+  version with default settings, using its direct-callers output. Every arm's
+  results are drained completely, with no budget cut, then deduplicated.
+- **Scoring unit**: the calling Symbol, in pre-edit coordinates, which every
+  arm reports. Yggdrasil's site-level matches (callee token, line and column,
+  ADR 0012) are reported as a secondary number and are not gated.
+- **Gates, per language**: precise recall ≥ 95% and precision ≥ 90%; and
+  against each other arm, precise is no worse on recall or precision and at
+  least 10 points better on one of them. A language that fails is not claimed
+  as benchmark-verified precise; its edges keep their actual Provenance.
+- **Naming**: results are reported as "Graphify OSS" with its version, never
+  as Graphify or Graphify Cloud.
+- **What it covers**: the `impact` Verb. The PR Impact Report (ADR 0013)
+  builds on it, but its own claims need a report-level run.
 
-### Staleness on commit-history replay
+### Staleness on commit-history replay (M2)
 
-- The corpus's history is replayed commit by commit through the publish path,
-  with a fixed set of Memories anchored to Symbols, Files and Doc Sections at
-  the start.
-- **Missed-stale**: an anchored node whose content changed or that was
-  removed, with its Memory not flagged by the publish that changed it. Gate:
-  zero.
-- **False-stale**: flags raised on commits that only reformat code or change
-  comments, as classified by the precise resolver's token stream. Gate: at
-  most 5% of all flags on such commits.
+- **Replay**: the corpus's history is replayed commit by commit through the
+  syntactic publish path (fingerprints are identical across passes, RFC 0001
+  §5), with publish coalescing disabled so every commit is its own revision.
+- **Memories**: a fixed set anchored to Symbols, Files and Doc Sections. After
+  each flag the harness affirms the Memory against the new revision, so every
+  later change is a fresh-to-stale transition from a known baseline.
+- **Oracle**, independent of the fingerprint code: for a Symbol, the
+  language's own lexer (`go/scanner`, the TypeScript scanner, `rustc_lexer`,
+  Python `tokenize`) compares the defining span's tokens, comments excluded,
+  between baseline and new revision; for a File, the blob id; for a Doc
+  Section, its text.
+- **Missed-stale**: an Anchor the oracle says changed or vanished whose Memory
+  is not flagged by that commit's publish, or is flagged with the wrong
+  reason (`changed` versus `removed`). Gate: zero.
+- **False-stale**: per (Symbol Anchor, commit) pair where the commit changes
+  the Anchor's file but the oracle says the Symbol's span is unchanged, the
+  share in which the Memory is flagged. The replay adds synthetic formatter
+  and comment-only commits so that at least 200 such pairs exist per
+  language. Gate: at most 5%. File and Doc Section Anchors are scored only for
+  missed-stale, because any change to their content is meant to flag them.
 
-### Self-hosting egress
+### Self-hosting egress (M1)
 
-- The reference compose runs with default settings (no LLM or embedding
-  provider configured) through sync, indexing, every Verb and the web GUI.
-  Outbound connections are captured at the network boundary.
-- Gate: no connection except to the configured Forges. Run in CI as
-  pass/fail.
+- **Allowed destinations** are exactly what the Admin configured: each
+  connected Forge's API, git and archive hosts; the configured Login Provider;
+  the registries on the precise sandbox's allowlist; DNS and NTP. LLM and
+  embedding providers are not configured.
+- **Exercised**: sync, a cold precise build with empty caches, every Verb,
+  a fresh login and step-up, and every web GUI page on both origins with its
+  assets. The harness checks that each expected page and asset actually
+  loaded, so a failed login cannot pass with an empty trace.
+- **Captured**: the server and worker traffic at the network boundary, and a
+  clean browser's network requests in the Playwright suite.
+- **Gate**: no connection outside the allowed destinations.
+- **Sealed profile**: the same run with an in-compose Forgejo, a test OIDC
+  issuer and an in-compose registry mirror. Gate: no connection leaves the
+  compose network. Both runs are pass/fail in CI.
