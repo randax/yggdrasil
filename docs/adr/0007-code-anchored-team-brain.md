@@ -1,6 +1,6 @@
 # Yggdrasil is the code-anchored team brain
 
-Status: accepted. Its sharing model is refined by CONTEXT.md: Audience is now separate from Scope (session, repo, cross-repo), and Proposals wait in a review queue instead of going to one named reviewer. Its visibility rules are amended by [ADR 0008](0008-team-granted-repository-visibility.md): a shared Memory is recalled by its Audience, not by every Member, and only by Members whose view includes every repo it anchors to. Its decision to leave answer synthesis and chat front ends to others is amended by [ADR 0010](0010-ask-agent-and-chat-adapters.md): Yggdrasil now ships Ask, an answering agent that is a client of the Index Server, while the Index Server itself still never synthesises answers or sends code to a model.
+Status: accepted. Its sharing model is refined by CONTEXT.md: Audience is now separate from Scope (session, repo, cross-repo), and Proposals wait in a review queue instead of going to one named reviewer. Its visibility rules are amended by [ADR 0008](0008-team-granted-repository-visibility.md): a shared Memory is recalled by its Audience, not by every Member, and only by Members whose view includes every repo it anchors to. Its decision to leave answer synthesis and chat front ends to others is amended by [ADR 0010](0010-ask-agent-and-chat-adapters.md): Yggdrasil now ships Ask, an answering agent that is a client of the Index Server, while the Index Server itself still never synthesises answers or sends code to a model. Its account of competitors is corrected once by the dated note at the end of this ADR.
 
 The products sold as "team brains" — shared knowledge layers that people and agents query — fall into three families ([research note](../research/team-brain-landscape.md)): answer engines that embed what a company writes and synthesise cited answers (Glean, Unblocked, Atlassian Rovo, Onyx); memory engines that extract facts from agent conversations (Zep/Graphiti, mem0); and code-structure tools (Sourcegraph, Graphify). None joins precise code structure with team knowledge: the answer engines document no call graph; Sourcegraph has no write path and no non-code sources; Graphify Cloud's Memory sits on a syntactic graph with undocumented staleness behaviour; GitHub Copilot Memory re-checks code citations but has no graph and is GitHub-only SaaS. Yggdrasil takes that seam. It is the team brain *for code*: the precise, cross-repo Knowledge Graph stays the spine, and team knowledge enters only by attaching to it. We do not widen into a company-wide answer engine.
 
@@ -26,3 +26,17 @@ Rejected:
 - **Time-based expiry for Semantic Memory,** as in GitHub Copilot Memory's 90-day default. It expires knowledge that is still true. Copilot offsets this with a per-use citation re-check; Anchors generalise that re-check to graph nodes.
 - **Making Memories org-visible on write.** One careless agent would publish a credential or a wrong claim to every Member.
 - **Scheduling Memory after M3 semantic search.** That cedes the uncrowded position to Graphify Cloud, which shipped `remember`/`recall` in October 2026 on a syntactic graph, and to Copilot Memory.
+
+## Correction (2026-11-28): Memory alone is no longer uncrowded
+
+The context above says Graphify Cloud's Memory has "undocumented staleness behaviour" and rejects scheduling Memory later because that "cedes the uncrowded position". Both rested on the landscape as surveyed on 2026-11-22. By 2026-11-23 Graphify Cloud's own documentation described facts "grounded when anchored to a code node that still resolves", a stale flag when "the code this refers to changed after it was saved", agent memories that stay suggestions until someone keeps them, and no expiry ([parity matrix](https://github.com/randax/yggdrasil/blob/8cd44f9/docs/research/parity-matrix.md), [resolution](https://github.com/randax/yggdrasil/issues/141)). Anchored Memory with a stale flag and a human gate is therefore not, by itself, a position no one holds.
+
+The decision stands; its separation from Graphify Cloud rests on what that documentation does not show:
+
+- staleness from per-node content fingerprints computed by the precise pass, flagged in the Shard-swap transaction;
+- the Audience ladder (private overlay, Teams, Organization) with per-Audience promote rights and step-up;
+- the append-only retraction and erasure log;
+- recall filtered by Team-granted Visibility (ADR 0008);
+- self-hosting as the default deployment.
+
+Yggdrasil now leads with precision, then self-hosting, with Memory as part of the precise claim rather than its own seam (PRD positioning). Whether Memory still opens M2 now needs a reason other than an uncrowded position; that is left to milestone resequencing. From here on, this ADR and the others give only their own reasoning: comparisons with competitors live in the PRD, sourced and dated, and are rechecked each milestone.

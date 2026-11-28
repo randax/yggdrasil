@@ -192,3 +192,53 @@ percentages are opening targets, to be tightened after the first baseline run.
   Verb-minus-grep accuracy is above −5 points.
 - The corpus and harness are shared with Ask's eval. This tier is not run in
   CI.
+
+## Positioning benchmarks
+
+The PRD's lead claims (precise, self-hosted) are stated only once these pass
+on a release ([PRD, Claims and evidence](PRD.md#claims-and-evidence);
+[resolution](https://github.com/randax/yggdrasil/issues/141)). The
+thresholds are decided; changing one is a recorded decision. The harness is
+M1 work and grows with each precise language.
+
+### Impact against compiler ground truth
+
+- **Corpus**: pinned repos per precise language from the mid-size tier, each
+  with in-corpus dependents that build.
+- **Planted changes**: per language, a fixed set of breaking edits applied to
+  a provider: a removed Symbol, a changed signature, and a removed re-export
+  or export-map entry. Each edit is a commit on a scratch branch.
+- **Ground truth**: the dependents are compiled (or type-checked) against the
+  edited provider, and every call site the compiler reports broken is a
+  positive. Sites the compiler cannot see (reflection, dynamic dispatch it
+  does not resolve) are out of the key and reported separately.
+- **Arms**, all on the same corpus and edits: Yggdrasil's precise `impact`;
+  Yggdrasil's syntactic-only mode (precise layer disabled); and Graphify OSS,
+  run with its own CLI at a pinned version, its impact or callers output
+  mapped to `(path, line)` sites. Each arm's sites are matched to the key by
+  `(revision, path, line)`.
+- **Gates, per language**: precise recall ≥ 95% and precision ≥ 90%, and
+  precise recall at least 10 points above both other arms. A language that
+  fails is described as syntactic in every claim.
+- **Published**: the numbers per language and arm, with the scripts,
+  pinned versions and corpus manifest needed to reproduce them.
+
+### Staleness on commit-history replay
+
+- The corpus's history is replayed commit by commit through the publish path,
+  with a fixed set of Memories anchored to Symbols, Files and Doc Sections at
+  the start.
+- **Missed-stale**: an anchored node whose content changed or that was
+  removed, with its Memory not flagged by the publish that changed it. Gate:
+  zero.
+- **False-stale**: flags raised on commits that only reformat code or change
+  comments, as classified by the precise resolver's token stream. Gate: at
+  most 5% of all flags on such commits.
+
+### Self-hosting egress
+
+- The reference compose runs with default settings (no LLM or embedding
+  provider configured) through sync, indexing, every Verb and the web GUI.
+  Outbound connections are captured at the network boundary.
+- Gate: no connection except to the configured Forges. Run in CI as
+  pass/fail.

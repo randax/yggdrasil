@@ -8,7 +8,7 @@ AI coding agents navigate codebases the way 1970s tools do: grep, file listings,
 
 Existing tools each solve a fragment ([landscape research, 2026-11](research/team-brain-landscape.md)):
 
-- **Graphify** builds a syntactic (tree-sitter) knowledge graph of a checkout on a developer's machine, shared by committing a JSON file. Its hosted Graphify Cloud (2026) adds push-driven sync, cross-repo graphs and agent memory, but stays syntactic, closed and SaaS-first (self-hosting is Enterprise early access): edges that can't be trusted for impact analysis.
+- **Graphify** builds a syntactic (tree-sitter) knowledge graph of a checkout on a developer's machine, shared by committing a JSON file. Its hosted Graphify Cloud (2026) adds push-driven sync, cross-repo graphs, impact over direct callers and callees, OAuth MCP and agent Memory: facts anchored to code nodes, a stale flag when the anchored code changes, agent memories kept only after a human keeps them, and no expiry. It stays syntactic, closed and SaaS-first (self-hosting is Enterprise early access), and documents no change-detection mechanism, sharing ladder or audit log. *Checked 2026-11-23 against [Graphify Cloud Memory](https://docs.graphify.com/platform/memory.md) and [capabilities](https://docs.graphify.com/agents/capabilities) ([parity matrix](https://github.com/randax/yggdrasil/blob/8cd44f9/docs/research/parity-matrix.md)).*
 - **Sourcegraph** solved org-scale search and precise code intelligence, but as a heavyweight proprietary platform (closed since 2024, from $16K/year) with no write path and no non-code sources — not an open, lightweight, agent-first graph.
 - **Answer engines** (Glean, Unblocked, Atlassian Rovo, Onyx) embed what a team writes and answer with citations, but index code, if at all, as text chunks; none documents a call graph, so they cannot enumerate call sites or say what a change breaks.
 - **Memory engines** (Zep/Graphiti, mem0) and GitHub Copilot Memory let agents remember facts, but the facts float free of the code's structure. Copilot Memory re-checks code citations and expires memories after 90 days by default; it is GitHub-only SaaS with no graph.
@@ -20,7 +20,7 @@ Nothing self-hostable continuously syncs an organization's repos from their forg
 
 Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **Forges** (GitHub, GitLab, Codeberg), builds a **Knowledge Graph** of code, history, people, docs, and forge artifacts, and serves it to AI agents over **MCP** and to humans over a **CLI** — through one curated set of **Verbs**. A shipped **Skill** teaches agents the navigation method; a **Map** verb gives them fresh per-repo orientation.
 
-**Positioning: the team brain for code** (ADR 0007). The graph is the spine, and team knowledge enters only by attaching to it: Forge Artifacts, Doc Sections and ownership as derived layers, and **Memories** — what Members (human or agent) learned that the sources don't say — as anchored, attributed, lowest-trust claims that go stale when the code they describe changes. Yggdrasil does not become a company-wide answer engine; it is the code back end that agents call over MCP, as can answer engines that accept custom MCP sources (Unblocked does today).
+**Positioning: the precise, self-hosted team brain for code** (ADR 0007). *Precise* is the lead claim: compiler-resolved edges with Provenance on every edge, a deterministic impact report built on them, and Memories that go stale when the specific Symbol they describe changes, detected from per-node fingerprints. *Self-hosted* is the second: open, AGPL, and nothing leaves the organization's infrastructure by default. Team visibility, cross-repo scale and the Memory Audience ladder support them. The graph is the spine, and team knowledge enters only by attaching to it: Forge Artifacts, Doc Sections and ownership as derived layers, and **Memories** — what Members (human or agent) learned that the sources don't say — as anchored, attributed, lowest-trust claims that go stale when the code they describe changes. Yggdrasil does not become a company-wide answer engine; it is the code back end that agents call over MCP, as can answer engines that accept custom MCP sources (Unblocked does today).
 
 *The world-tree connecting all the realms of your code.*
 
@@ -100,6 +100,14 @@ A **cold search** is the first query against a freshly published Shard with an e
 - Time-to-orientation: agent answers "where is X handled and who owns it" in an unfamiliar repo in ≤ 3 Verb calls.
 - Compounding memory: on a repeated-task scenario added to the docs/EVAL.md harness, an agent given a teammate's promoted Memories uses ≥ 20% fewer Verb calls and tokens than one without; 100% of Memories whose anchor changed are flagged stale before they are recalled.
 
+### Claims and evidence
+
+A positioning claim is stated in the present tense only once a release passes its benchmark in the EVAL harness ([docs/EVAL.md](EVAL.md#positioning-benchmarks)); until then it reads "planned (M#)". Every statement about a competitor carries a primary source and the date it was checked, lives in this PRD only, and is rechecked at each milestone. Changing a benchmark threshold is a recorded decision.
+
+- Precise impact: on the planted-change corpus, precise `impact` has recall ≥ 95% and precision ≥ 90% against compiler-reported breakage, and recall at least 10 points above both Yggdrasil's syntactic mode and Graphify OSS, per language. A language without a passing run is described as syntactic.
+- Staleness: no missed-stale Memory on the commit-history replay, and false-stale ≤ 5% of flags on formatting-only and comment-only commits.
+- Self-hosting: the reference compose with default settings opens no outbound connection except to its configured Forges.
+
 ## Milestones
 
 - **M0 — Tracer (GitHub, syntactic).** One vertical slice: control plane → sync → worker → Shard on object storage → query node → search/node/neighbors/history Verbs → CLI + MCP + Skill v0. Proves the architecture end-to-end.
@@ -126,7 +134,7 @@ A **cold search** is the first query against a freshly published Shard with an e
   - admission-bound recall;
   - retraction and Admin erasure.
 - **Agents acting under human credentials** — an agent that reaches a human's token can bypass the promotion gate. Mitigated by agent-only tokens for `yg mcp`, Skill guidance and an interactive step-up credential for human publishing acts (RFC 0001 §5.1). The server cannot fully verify who is at the keyboard, so the residual risk is stated, not hidden.
-- **Competitive window** — Graphify Cloud and Copilot Memory iterate quickly on adjacent ground. Mitigated by sequencing: precise core (M1), then anchored Memory (start of M2), with semantic search — table stakes elsewhere, not separation — left at M3 per G10.
+- **Competitive window** — Graphify Cloud and Copilot Memory iterate quickly on adjacent ground, and Graphify Cloud already documents anchored Memory with a stale flag. Being first with Memory is no longer the mitigation. The mitigation is the precise lead and its proof: the positioning benchmarks below, run against Graphify OSS on the same corpus, with each language claimed as precise only once it passes.
 
 ## License & development
 
