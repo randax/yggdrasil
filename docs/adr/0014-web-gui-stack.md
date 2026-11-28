@@ -66,10 +66,24 @@ Ask answers and long report computations stream through tRPC subscriptions over 
 
 Web Ask keeps ADR 0010's separation. Starting a question is the mutation above: Rust mints a grant for that one question, recorded in the control plane so any node can verify it, and forwards the question to the Ask role itself. The grant lives as long as that question's stream and is revoked when the stream ends or is cancelled, when the session ends, or when the effective-view epoch changes. The BFF never holds the grant, and the session and assertion never reach the Ask role. This amends ADR 0010, where the web box forwarded a per-session grant. Only progress events and answer content that has passed ADR 0010's citation and link checks cross the relay, never raw model tokens.
 
+### Information architecture: code first, knowledge in the margin
+
+The GUI is organised around code, not around its four surfaces. The [information architecture prototype](https://github.com/randax/yggdrasil/tree/prototype/gui-ia) tried three app shells (a workbench with an inspector, an inbox home page, a page per node), and all three were rejected; three code-first layouts followed, and the margin layout won ([resolution](https://github.com/randax/yggdrasil/issues/140)).
+
+- **The code view is the main page.** Repo, file tree, highlighted code. Memories render as notes in a right-hand margin, aligned to the lines they anchor. A lens line above each definition gives its caller count, the number of repos they sit in, and its Memories and how many are stale. The header holds the breadcrumb, a ⌘K jump to any repo, file, Symbol, Memory or Change Request, Ask, the review badge and the avatar menu.
+- **The four surfaces are ways into the code, not destinations.**
+  - The **graph browser** is a full-page graph centred on one Symbol (callers, callees, cross-repo edges) with its list view, opened from a lens caller count or a callers card in the margin. The header has no graph entry.
+  - The **Memory workspace** is the review page behind the header badge. It lists Proposals waiting on the Member's Teams, shared Memories gone stale on code those Teams own, and the Member's private overlay.
+  - **Web Ask** is a panel that takes the margin's place. Its citations open the cited line or Memory note.
+  - The **admin console** is under the avatar menu. A Member who is not an Admin sees only their own account there (tokens, passkeys, linked agents, Teams); the organization pages are for Admins.
+- **Derived and asserted content never look alike.** What comes from the index is monospace inside a teal hairline box stamped with the index revision. What a person or their agent asserted is serif on warm paper, signed by its author, and its border gives its Audience: solid for shared, dashed for a Proposal, dotted for the private overlay. A stale Memory carries a brick rule and the commit that changed the anchored code, next to Affirm, Supersede and Retract.
+- **The impact report is drawn on the diff.** ADR 0013's report route is the Change Request's diff. Affected callers in other repos sit in the margin against the changed lines with their confidence and candidate count, beside the Memories the change would make stale. The head state (building, ready, evicted, too large) heads the page.
+- **The views follow the rules they display.** Every count on a lens, card or badge is computed over the Member's effective view, so a hidden repo leaves no trace (ADR 0008). Promote, accept and shared affirm leave for a full-page step-up on the ceremony origin and return to the page they came from. A Break-glass Session puts its repos in view but adds no Audience, so a Team-audience Memory on an opened repo stays hidden, and a banner stays across every page while it lasts.
+
 ### Toolkit
 
 - Tailwind with shadcn/ui components (Radix primitives, copied into the repo); the Rust ceremony pages share the same design tokens.
-- The graph browser renders with Sigma.js on graphology (WebGL), with layout in a web worker, so ADR 0011's neighbourhoods and hubs stay responsive. Every graph view has an equivalent list view, because a canvas alone is not accessible.
+- The graph page renders with Sigma.js on graphology (WebGL), with layout in a web worker, so ADR 0011's neighbourhoods and hubs stay responsive. Every graph view has an equivalent list view, because a canvas alone is not accessible.
 - Code snippets and line text are highlighted with Shiki on the server, per request.
 - The target is WCAG 2.2 AA, checked with axe in CI on both the Next.js pages and the Rust ceremony pages, which are fully usable by keyboard and screen reader.
 
@@ -99,4 +113,5 @@ The GUI lives in this repo as a `web/` pnpm workspace: `web/app` (the Next.js ap
 - Every deployment runs two application images and serves two hostnames, each with DNS and TLS. The reference compose file and the Helm chart gain `yg-web` and the ceremony hostname; the Rust server gains the ceremony templates, the proxy with its assertion, header, cache and CSP rules, the internal listener and `yg openapi`. RFC 0001 §8's single authentication rule becomes the per-route-class rules above.
 - The OpenAPI documents become part of the contract alongside the Verb table: adding an endpoint means its typed definition, and the generated client follows.
 - The ADR 0013 report route redirects a reader without a session to login like every GUI path, and keeps its identical not-found for signed-in Members who cannot see the repo or the CR; rebuilding a non-resident head is an explicit action on the page, never a side effect of opening it.
-- Where the GUI lands in the milestones, and which surfaces ship first, is part of milestone resequencing; the page inventory is the information-architecture ticket's.
+- Where the GUI lands in the milestones is part of milestone resequencing. The suggested slice order follows the information architecture: the code view with its margin, then the review page, the impact report on the diff, the graph page and the Ask panel.
+- Every Member-facing page is anchored to code, so a surface that cannot point at a repo, file, Symbol, Memory or Change Request needs its own justification.
