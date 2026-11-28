@@ -72,8 +72,8 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
 - A public graph query language (ADR 0003).
 - Indexing non-default branches other than open CR heads, and running the precise pass on CR heads.
 - Code review, hosting, CI or merge gating — Forges keep their jobs. Yggdrasil writes only the impact report's comment and, on GitHub by default, an advisory status (ADR 0013).
-- A company-wide answer engine (ADR 0007): no ingestion of chat, ticket systems outside the Forges, or documents outside indexed repos; no synthesized natural-language answers or chat/wiki front end. Agents compose answers from Verb results; answer engines that accept custom MCP sources can call Yggdrasil for the code questions they can't answer.
-- IDE plugins (CLI/MCP first). The web GUI is in scope (admin console, graph browser, Memory workspace, web Ask, the full impact report).
+- A company-wide answer engine (ADR 0007): no ingestion of chat, ticket systems outside the Forges, or documents outside indexed repos; the Index Server synthesizes no natural-language answers and is no chat or wiki front end; the one answering surface is Ask, an optional shipped agent over the Verbs that cites what it retrieved (ADR 0010). Agents compose answers from Verb results; answer engines that accept custom MCP sources can call Yggdrasil for the code questions they can't answer.
+- IDE plugins (CLI/MCP first). The web GUI is in scope: a code-first browser with Memories in the margin, from which the graph browser, the Memory workspace, web Ask, the admin console and the full impact report (drawn on the diff) are reached (ADR 0014).
 - SaaS offering — self-hosted only, for now.
 - Indexing local working trees / uncommitted edits (Cursor's territory) — yggdrasil serves org-truth from the default branch; the agent's local tools own working-tree truth. The Skill documents this division of labor.
 
