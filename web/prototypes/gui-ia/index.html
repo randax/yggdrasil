@@ -415,6 +415,9 @@ const M = [
   { id:'m8', body:'`build_invoice` retries failed charges inline since the dunning rewrite; it relies on `retry_charge` being idempotent.',
     anchors:['build_invoice'], audience:{type:'team',team:'Team Billing'}, state:'shared', stale:null,
     author:'Tor Vik', affirm:[], created:'4 days ago' },
+  { id:'m9', body:'Invoices are generated in the account\'s billing currency, never the charge currency; `build_invoice` converts at the period-end rate.',
+    anchors:['build_invoice'], audience:{type:'org'}, state:'shared', stale:null,
+    author:'Tor Vik', affirm:['Ada Berg'], created:'2 months ago' },
 ];
 const CR = { n:'412', repo:'acme/core-lib', path:'src/money.rs', title:'parse_amount: take an explicit Locale', author:'Mira Holm', sha:'9f3b2d1', prev:'d02a7c4', opened:'today 09:14' };
 const DIFF = (() => { const D = SY.parse_amount.line - 3; let o = D, n = D;
@@ -459,7 +462,7 @@ const callers = id => E.filter(e => e.to === id && seeSym(e.from));
 const callees = id => E.filter(e => e.from === id && seeSym(e.to));
 const mem = id => M.find(m => m.id === id);
 const live = m => m.state !== 'retracted' && m.state !== 'displaced';
-const seeMem = m => m.anchors.every(seeSym) && (m.audience.type === 'private' ? m.author === ME.name : m.audience.type === 'team' ? (ME.teams.includes(m.audience.team) || S.bg) : true);
+const seeMem = m => m.anchors.every(seeSym) && (m.audience.type === 'private' ? m.author === ME.name : m.audience.type === 'team' ? ME.teams.includes(m.audience.team) : true);
 const mems = () => M.filter(m => seeMem(m) && live(m));
 const memsAt = id => mems().filter(m => m.anchors.includes(id));
 const memsInRepo = rid => mems().filter(m => m.anchors.some(a => SY[a].repo === rid));
