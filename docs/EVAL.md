@@ -212,15 +212,19 @@ manifest and raw outputs needed to reproduce it.
   packages, tests). A cross-repo variant with pinned downstream repos is added
   with M2's cross-repo edges.
 - **Checker**, pinned with its version and configuration per language:
-  `go vet` and `go build -gcflags=-e` (all errors) for Go; `tsc --noEmit` for
-  TypeScript; `cargo check` with each crate checked separately so resolution
-  errors in one cannot mask type errors in another for Rust; pyright in
-  strict mode for Python. A repo enters the corpus only if its baseline checks
+  `go test -run='^$' -gcflags=-e ./...` (compiles tests, reports all
+  errors) for Go; `tsc --noEmit` for TypeScript; `cargo check --all-targets`
+  with each crate checked separately for Rust; pyright in strict mode for
+  Python. A repo enters the corpus only if its baseline checks
   clean. Plain JavaScript repos without a checker are excluded.
-- **Planted edits**: three classes per language (remove a Symbol, change a
-  signature so that every caller breaks, remove a re-export or export-map
-  entry), each applied to a provider Symbol chosen by a seeded random sample,
-  fixed before any arm runs, of at least 30 edits per class per language.
+- **Planted edits**: two classes per language (remove a Symbol; change a
+  signature so that every caller breaks), each applied to a provider Symbol
+  with no callers inside its own package or crate, so the provider still
+  checks and cannot mask its dependents. Symbols are chosen by a seeded random
+  sample, fixed before any arm runs, of at least 30 edits per class per
+  language. Removing a re-export or export-map entry changes an exported key,
+  not a Symbol, so it is measured by the PR Impact Report's change-set run
+  (ADR 0013), not here.
 - **Answer key**: for each edit, the set of Symbols that directly use the
   edited Symbol and that the checker reports broken, found by mapping each
   diagnostic to its enclosing Symbol at the pre-edit revision. A diagnostic
@@ -231,7 +235,7 @@ manifest and raw outputs needed to reproduce it.
   charged. An edit whose key is empty is dropped and replaced from the
   sample.
 - **Arms**, each queried at the pinned pre-edit revision for the pre-edit
-  Symbol or exported binding, with the checker run on the edited tree:
+  Symbol, with the checker run on the edited tree:
   Yggdrasil's precise `impact` at depth 1; Yggdrasil's syntactic-only mode
   (precise layer disabled), same Verb and depth; and Graphify OSS at a pinned
   version with default settings, using its direct-callers output. Every arm's
@@ -255,11 +259,15 @@ manifest and raw outputs needed to reproduce it.
   §5), with publish coalescing disabled so every commit is its own revision.
 - **Memories**: a fixed set anchored to Symbols, Files and Doc Sections. After
   each flag the harness affirms the Memory against the new revision, so every
-  later change is a fresh-to-stale transition from a known baseline.
+  later change is a fresh-to-stale transition from a known baseline. A
+  `changed` flag is affirmed; a `removed` flag retires that Memory for the
+  rest of the replay, since a removed Anchor has nothing to affirm against.
 - **Oracle**, independent of the fingerprint code: for a Symbol, the
   language's own lexer (`go/scanner`, the TypeScript scanner, `rustc_lexer`,
-  Python `tokenize`) compares the defining span's tokens, comments excluded,
-  between baseline and new revision; for a File, the blob id; for a Doc
+  Python `tokenize`) compares the defining span's tokens between baseline
+  and new revision, with comments and insignificant whitespace removed
+  (`Whitespace` in `rustc_lexer`; `NL` in `tokenize`, keeping `NEWLINE`,
+  `INDENT` and `DEDENT`); for a File, the blob id; for a Doc
   Section, its text.
 - **Missed-stale**: an Anchor the oracle says changed or vanished whose Memory
   is not flagged by that commit's publish, or is flagged with the wrong
@@ -267,8 +275,8 @@ manifest and raw outputs needed to reproduce it.
 - **False-stale**: per (Symbol Anchor, commit) pair where the commit changes
   the Anchor's file but the oracle says the Symbol's span is unchanged, the
   share in which the Memory is flagged. The replay adds synthetic formatter
-  and comment-only commits so that at least 200 such pairs exist per
-  language. Gate: at most 5%. File and Doc Section Anchors are scored only for
+  and comment-only commits, each verified to leave the oracle's token stream
+  unchanged, so that at least 200 such pairs exist per language. Gate: at most 5%. File and Doc Section Anchors are scored only for
   missed-stale, because any change to their content is meant to flag them.
 
 ### Self-hosting egress (M1)
@@ -277,12 +285,15 @@ manifest and raw outputs needed to reproduce it.
   connected Forge's API, git and archive hosts; the configured Login Provider;
   the registries on the precise sandbox's allowlist; DNS and NTP. LLM and
   embedding providers are not configured.
-- **Exercised**: sync, a cold precise build with empty caches, every Verb,
-  a fresh login and step-up, and every web GUI page on both origins with its
-  assets. The harness checks that each expected page and asset actually
-  loaded, so a failed login cannot pass with an empty trace.
-- **Captured**: the server and worker traffic at the network boundary, and a
-  clean browser's network requests in the Playwright suite.
+- **Exercised**: sync, a cold precise build with empty caches, every
+  implemented Verb, and, once ADR 0009 and ADR 0014 land, a fresh login and
+  step-up and every web GUI page on both origins with its assets. The harness
+  asserts that sync succeeded, the build produced `precise` Provenance rather
+  than a syntactic fallback, every Verb succeeded, and each expected page and
+  asset loaded, so a failed step cannot pass with an empty trace.
+- **Captured**: the traffic of every deployment container (`yg`, `yg-web`,
+  workers and the precise sandbox) at the network boundary, and a clean
+  browser's network requests in the Playwright suite.
 - **Gate**: no connection outside the allowed destinations.
 - **Sealed profile**: the same run with an in-compose Forgejo, a test OIDC
   issuer and an in-compose registry mirror. Gate: no connection leaves the
