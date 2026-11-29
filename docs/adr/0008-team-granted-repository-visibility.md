@@ -27,6 +27,8 @@ The unit is the repository, never the path ([research note](https://github.com/r
 
 ### Notices
 
+How a notice is kept and delivered is [ADR 0015](0015-notice-inbox-and-channel-copies.md); this section decides who is told what.
+
 - **Hidden impact is reported to those who can see it.** When the `impact` Verb run on a change reaches code in a repo outside the caller's view, the caller is told nothing, and a private impact notice is sent. For a Change Request the pass runs once per change, as if the PR's author were the caller (an author who is not a Member, such as a fork contributor or a bot, counts as having the Forge-public set plus the Change Request's own repo in view, since they can already read that repo on the Forge; a Change Request with no head revision gets a diff-only pass, [ADR 0013](0013-pr-impact-report.md)), whatever the comment's ceiling and whoever later opens the full report. Opening the report in the web GUI sends no notice. Read-only Verbs such as `callers`, `neighbors` and `search` drop hidden results silently and send no notice. Hidden impact is found by a separate pass that runs as the Index Server itself over every admitted repo and feeds only the notice path. Its results are never returned to the caller, cached under the caller's view, or bound into a cursor. It names the affected Symbols in the hidden repo. It names the caller and their source repo only to recipients whose view includes that source repo. Everyone else is told "a change in a repo you cannot see". This is a deliberate, accepted disclosure: an Owning Team learns that some repo it cannot see touches its code, which is the reason the notice exists.
 - **Recipients.** "The repo" is the hidden repo for an impact notice, and the repo widened or opened for a widening or Break-glass notice. The recipient tiers are:
   1. Members of the Owning Teams of the affected code (its CODEOWNERS entries, or else the Admin rule) whose view includes the repo;
@@ -92,6 +94,6 @@ The unit is the repository, never the path ([research note](https://github.com/r
 ## Consequences
 
 - Every admission check becomes a view check: target resolution, search fan-out, graph traversal across repos, Memory recall and the review queue. One function owns that answer.
-- Impact, widening and Break-glass notices need a notification path; Service Agent queries need a reader ceiling that the server derives from the surface's adapter credential and enforces.
+- Impact, widening and Break-glass notices travel on [ADR 0015](0015-notice-inbox-and-channel-copies.md)'s path (an inbox row committed with the act, and channel copies that carry nothing derived from a repo); Service Agent queries need a reader ceiling that the server derives from the surface's adapter credential and enforces.
 - Forge sync now carries access decisions. Its freshness becomes a stated objective, and its failure mode is less Visibility.
 - RFC 0001 still describes the ADR 0001 model: §5.1's "while every repo it anchors to is indexed" and "fit for org-wide visibility", §3's restore rule and §10's ADR list. They are rewritten to this ADR in the map's RFC consolidation step; until then this ADR wins where they disagree.

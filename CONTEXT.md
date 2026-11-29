@@ -122,6 +122,18 @@ _Avoid_: Bot, assistant, chatbot
 A proven link between a person's chat account (Slack or Waddle) and their Member, made by that person through a one-time link and a passkey, or set by an Admin. Ask answers within a person's own view, and captures for them, only through their binding; an unbound chat account gets at most public answers.
 _Avoid_: Chat identity, account mapping
 
+**Notice**:
+A record that tells one Member about something they should know: hidden impact on code they own, an act that widened who can see a repository, a change to their own credentials, work waiting for them. It is kept in the Inbox and never depends on a message being accepted elsewhere. Some Notices cannot be turned off.
+_Avoid_: Notification, message, alert (as a separate thing: an alert is a Notice)
+
+**Inbox**:
+Where a human Member's Notices are kept and read, each shown for what that Member may see at that moment.
+_Avoid_: Feed, notification centre, review queue (that holds Proposals)
+
+**Channel Copy**:
+A short message outside Yggdrasil (a Slack direct message, an email) saying that a Notice exists. It names its kind and links to it, and carries nothing derived from a repository. Losing one never loses the Notice.
+_Avoid_: Notification, the notice itself
+
 **Admin**:
 A human Member who operates the Index Server deployment for the Organization: configures forges, chooses what gets indexed, wires up providers. Only another Admin, or the deployment's bootstrap credential, makes someone an Admin; no Forge or IdP role does.
 _Avoid_: Operator, owner
@@ -131,7 +143,7 @@ The continuous process by which an Index Server converges with forge reality: gi
 _Avoid_: Mirror, import, crawl
 
 **Verb**:
-A named operation in the public contract — a graph query (e.g. callers, impact, owners) or a Memory operation (remember, recall, promote, retract) — exposed identically via CLI, MCP, and HTTP, except that step-up acts (a human Member's promote, accept and shared affirm, and an Admin's chain-wide retract) are refused over MCP (ADR 0007).
+A named operation in the public contract — a graph query (e.g. callers, impact, owners) a Memory operation (remember, recall, promote, retract), or reading one's own notices — exposed identically via CLI, MCP, and HTTP, except that step-up acts (a human Member's promote, accept and shared affirm, and an Admin's chain-wide retract) are refused over MCP (ADR 0007).
 _Avoid_: Endpoint, command, tool (interface-specific words for the same thing)
 
 **Skill**:

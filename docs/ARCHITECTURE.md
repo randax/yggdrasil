@@ -58,6 +58,9 @@ One immutable Shard per repo per revision: graph segment (SQLite file as artifac
 ### Web GUI (`yg-web`, stateless)
 A Next.js server behind the Rust front door (ADR 0014): Rust reverse-proxies product pages and `/api/trpc` to it on one origin, serves every identity ceremony itself on a separate ceremony origin (the WebAuthn relying-party id, which the app origin cannot claim), and hands `yg-web` a request-bound assertion instead of the session cookie. `yg-web` calls back the proxying node's internal-only listener with that assertion and a GUI-surface credential. It renders pages and shapes view models only; every ceremony, session and authorisation decision stays in Rust, and Member data is never cached in Next.js or by intermediaries. The pages are code-first: repo, file and diff views with Memories, callers and impact laid in a margin beside the code (ADR 0014).
 
+### Notice dispatcher
+Runs in the `yg` server. Every notice is a Postgres inbox row written with the act that caused it, plus one pending copy per channel; the dispatcher sends copies (email through the Admin's SMTP relay, Slack through Ask's adapter) with retries and records each outcome. A copy carries a kind, a count, account facts and a link, never repo-derived content (ADR 0015).
+
 ### Query Nodes (stateless, horizontal)
 Serve the Verb engine over REST + MCP (Streamable HTTP). Hot Shards are cached memory → NVMe → object storage (turbopuffer/Zoekt pattern). Single-repo Verbs touch one Shard. Cross-repo Verbs (`dependents`, `impact`, org-wide `callers`) consult the control-plane edge index first, then fan out only to the bounded set of implicated Shards. Org-wide `search` fans out across cached tantivy segments with early termination.
 

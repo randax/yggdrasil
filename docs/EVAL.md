@@ -283,8 +283,9 @@ manifest and raw outputs needed to reproduce it.
 
 - **Allowed destinations** are exactly what the Admin configured: each
   connected Forge's API, git and archive hosts; the configured Login Provider;
-  the registries on the precise sandbox's allowlist; DNS and NTP. LLM and
-  embedding providers are not configured.
+  the registries on the precise sandbox's allowlist; the SMTP relay and the
+  chat platform, once ADR 0015 lands; DNS and NTP. LLM and embedding providers
+  are not configured.
 - **Exercised**: sync, a cold precise build with empty caches, every
   implemented Verb, and, once ADR 0009 and ADR 0014 land, a fresh login and
   step-up and every web GUI page on both origins with its assets. The harness
@@ -294,7 +295,13 @@ manifest and raw outputs needed to reproduce it.
 - **Captured**: the traffic of every deployment container (`yg`, `yg-web`,
   workers and the precise sandbox) at the network boundary, and a clean
   browser's network requests in the Playwright suite.
+- **Notice copies** (once ADR 0015 lands): the harness raises every notice kind
+  over a corpus whose repo, path, Symbol, Team, Change Request and Memory text
+  is seeded with unique canary strings, into a recording SMTP fixture and a
+  recording chat fixture. Gate: every kind produced its expected copies, and no
+  copy contains a canary.
 - **Gate**: no connection outside the allowed destinations.
 - **Sealed profile**: the same run with an in-compose Forgejo, a test OIDC
-  issuer and an in-compose registry mirror. Gate: no connection leaves the
+  issuer, an in-compose registry mirror and, once ADR 0015 lands, the recording
+  SMTP fixture as the relay, with no chat platform. Gate: no connection leaves the
   compose network. Both runs are pass/fail in CI.
