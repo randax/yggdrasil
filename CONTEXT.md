@@ -55,9 +55,6 @@ _Avoid_: Source, origin (both overloaded in this domain)
 **Doc Section**:
 A heading-delimited unit of a markdown document, addressable as a graph node with edges to the code it mentions.
 
-**Concept**:
-An entity extracted semantically (by an LLM provider) from docs or media, as opposed to structurally extracted entities.
-
 **Contributor**:
 A person appearing in synced repositories' history or forge artifacts, identity-merged across forges.
 _Avoid_: User, author, committer (git-mechanical terms)

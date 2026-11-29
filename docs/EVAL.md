@@ -210,12 +210,14 @@ manifest and raw outputs needed to reproduce it.
 - **Corpus**: for each M1 precise language, pinned repos from the mid-size
   tier whose dependents are in the same repo (workspace members, internal
   packages, tests). A cross-repo variant with pinned downstream repos is added
-  with M2's cross-repo edges.
+  with M4's cross-repo edges.
 - **Checker**, pinned with its version and configuration per language:
   `go test -run='^$' -gcflags=-e ./...` (compiles tests, reports all
   errors) for Go; `tsc --noEmit` for TypeScript; `cargo check --all-targets`
   with each crate checked separately for Rust; pyright in strict mode for
-  Python. A repo enters the corpus only if its baseline checks
+  Python; for Java, `javac` through the build tool's test-compile goal, each
+  module checked separately, with the error limit raised and
+  `--should-stop=ifError=FLOW`. A repo enters the corpus only if its baseline checks
   clean. Plain JavaScript repos without a checker are excluded.
 - **Planted edits**: two classes per language (remove a Symbol; change a
   signature so that every caller breaks), each applied to a provider Symbol
@@ -252,7 +254,7 @@ manifest and raw outputs needed to reproduce it.
 - **What it covers**: the `impact` Verb. The PR Impact Report (ADR 0013)
   builds on it, but its own claims need a report-level run.
 
-### Staleness on commit-history replay (M2)
+### Staleness on commit-history replay (M3)
 
 - **Replay**: the corpus's history is replayed commit by commit through the
   syntactic publish path (fingerprints are identical across passes, RFC 0001
@@ -264,7 +266,7 @@ manifest and raw outputs needed to reproduce it.
   rest of the replay, since a removed Anchor has nothing to affirm against.
 - **Oracle**, independent of the fingerprint code: for a Symbol, the
   language's own lexer (`go/scanner`, the TypeScript scanner, `rustc_lexer`,
-  Python `tokenize`) compares the defining span's tokens between baseline
+  Python `tokenize`, `javac`'s scanner) compares the defining span's tokens between baseline
   and new revision, with comments and insignificant whitespace removed
   (`Whitespace` in `rustc_lexer`; `NL` in `tokenize`, keeping `NEWLINE`,
   `INDENT` and `DEDENT`); for a File, the blob id; for a Doc
@@ -279,7 +281,7 @@ manifest and raw outputs needed to reproduce it.
   unchanged, so that at least 200 such pairs exist per language. Gate: at most 5%. File and Doc Section Anchors are scored only for
   missed-stale, because any change to their content is meant to flag them.
 
-### Self-hosting egress (M1)
+### Self-hosting egress (M1, extended in M2 and M5)
 
 - **Allowed destinations** are exactly what the Admin configured: each
   connected Forge's API, git and archive hosts; the configured Login Provider;

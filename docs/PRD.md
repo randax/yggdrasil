@@ -22,14 +22,14 @@ Nothing self-hostable continuously syncs an organization's repos from their forg
 
 Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **Forges** (GitHub, GitLab, Codeberg), builds a **Knowledge Graph** of code, history, people, docs, and forge artifacts, and serves it to AI agents over **MCP** and to humans over a **CLI** — through one curated set of **Verbs**. A shipped **Skill** teaches agents the navigation method; a **Map** verb gives them fresh per-repo orientation.
 
-**Positioning: the precise, self-hosted team brain for code** (ADR 0007). *Precise* is the lead claim: compiler-resolved edges with Provenance on every edge (planned, M1), the `impact` Verb's answers built on them (planned, M1) and the PR Impact Report that draws on them (planned, ADR 0013), and Memories anchored to stable Symbols that go stale when that Symbol's own code changes, not merely its file (planned, M2). *Self-hosted* is the second: open and AGPL; source code, graph data and Memories stay inside the deployment, and it connects out only to destinations an Admin configured: the connected Forges (for sync and the narrow Impact Report comment), allowlisted registries or a mirror for precise builds, and the configured Login Provider, with no LLM, embedding or chat provider until an Admin enables one; a sealed profile runs with no connection outside the deployment at all (planned, M1). Each clause is stated in the present tense only once its benchmark passes (Claims and evidence, below). Team-granted Visibility (ADR 0008), cross-repo scale and the Memory Audience ladder support them. The graph is the spine, and team knowledge enters only by attaching to it: Forge Artifacts, Doc Sections and ownership as derived layers, and **Memories** — what Members (human or agent) learned that the sources don't say — as anchored, attributed, lowest-trust claims that go stale when the code they describe changes. Yggdrasil does not become a company-wide answer engine; it is the code back end that agents call over MCP, as can answer engines that accept custom MCP sources (Unblocked does today).
+**Positioning: the precise, self-hosted team brain for code** (ADR 0007). *Precise* is the lead claim: compiler-resolved edges with Provenance on every edge (planned, M1), the `impact` Verb's answers built on them (planned, M1) and the PR Impact Report that draws on them (planned, M4, ADR 0013), and Memories anchored to stable Symbols that go stale when that Symbol's own code changes, not merely its file (planned, M3). *Self-hosted* is the second: open and AGPL; source code, graph data and Memories stay inside the deployment, and it connects out only to destinations an Admin configured: the connected Forges (for sync and the narrow Impact Report comment), allowlisted registries or a mirror for precise builds, and the configured Login Provider, with no LLM, embedding or chat provider until an Admin enables one; a sealed profile runs with no connection outside the deployment at all (planned, M1). Each clause is stated in the present tense only once its benchmark passes (Claims and evidence, below). Team-granted Visibility (ADR 0008), cross-repo scale and the Memory Audience ladder support them. The graph is the spine, and team knowledge enters only by attaching to it: Forge Artifacts, Doc Sections and ownership as derived layers, and **Memories** — what Members (human or agent) learned that the sources don't say — as anchored, attributed, lowest-trust claims that go stale when the code they describe changes. Yggdrasil does not become a company-wide answer engine; it is the code back end that agents call over MCP, as can answer engines that accept custom MCP sources (Unblocked does today).
 
 *The world-tree connecting all the realms of your code.*
 
 ## Roles
 
-- **Admin** — operates the deployment: connects Forges, sets discovery rules, wires optional providers (embeddings, LLM).
-- **Member** — an engineer or their AI agent, querying the graph via CLI/MCP with a bearer token.
+- **Admin** — operates the deployment: connects Forges and Login Providers, writes admission rules, grants Visibility, and wires optional providers (embeddings, Ask's LLM).
+- **Member** — an engineer or their AI agent, querying the graph through the CLI, MCP and the web GUI, within the Visibility their Teams grant.
 - **Contributor** — appears *in* the graph (wrote or owns the code); not necessarily a Member.
 
 ## Goals (v1)
@@ -44,14 +44,14 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
 - G5. Cross-repo Dependency edges resolved through package manifests to indexed repos.
 - G6. Git history layer: commits, Contributors (identity-merged across Forges via .mailmap + tagged heuristics).
 - G7. Forge Artifacts: Change Requests, issues, reviews, linked to commits and code.
-- G8. Doc Sections as nodes with doc→code edges; CODEOWNERS-derived ownership; LLM-extracted Concepts via pluggable provider (**off by default; no source leaves the server without Admin opt-in**).
+- G8. Doc Sections as nodes with doc→code edges; ownership from CODEOWNERS and Admin rules. No model writes to the graph: every node and edge is derived deterministically from code, git and Forge data.
 
 ### Query
 - G9. One Verb set as the entire public contract — the graph Verbs search, map, node, neighbors, path, callers, callees, deps, dependents, owners, history, impact, plus the Memory Verbs remember, recall, promote, retract (G15) and the read-only `notices` (G18) — identical across CLI, MCP, HTTP, except that acts needing a step-up factor (human publishing, Admin chain withdrawal) are refused over MCP (ADR 0007). No query language (ADR 0003).
-- G10. Full-text search core (code, symbols, docs, commits, artifacts); semantic search via pluggable embedding provider (off by default; when enabled the local provider is the default, external APIs explicit opt-in), shipping in M3. Hybrid lexical+semantic is the target end state: Cursor's published evals ([semsearch](https://cursor.com/blog/semsearch)) show grep+semantic beats either alone, with gains concentrating in large codebases — exactly our design point. Scheduled after the core graph proves out, by explicit decision.
+- G10. Full-text search core (code, symbols, docs, commits, artifacts); semantic search via pluggable embedding provider (off by default; when enabled the local provider is the default, external APIs explicit opt-in), shipping in M4 with question-to-files ranking (`unit: file`) and semantic `recall`. Hybrid lexical+semantic is the target end state: Cursor's published evals ([semsearch](https://cursor.com/blog/semsearch)) show grep+semantic beats either alone, with gains concentrating in large codebases — exactly our design point. Scheduled after the core graph proves out, by explicit decision.
 
 ### Interfaces
-- G11. MCP over Streamable HTTP natively; `yg` CLI doubles as stdio→HTTP MCP proxy. Bearer-token auth v1.
+- G11. MCP over Streamable HTTP natively; `yg` CLI doubles as stdio→HTTP MCP proxy. Humans log in through a Login Provider and a passkey; agents hold tokens their principal approved, or use MCP OAuth (ADR 0009).
 - G12. The Skill ships with the product, versioned with the Verb set; instructs agents to call `map` first.
 
 ### Operations
@@ -108,26 +108,86 @@ A **cold search** is the first query against a freshly published Shard with an e
 A positioning claim is stated in the present tense only once a release passes its benchmark in the EVAL harness ([docs/EVAL.md](EVAL.md#positioning-benchmarks)); until then it reads "planned (M#)". Every statement about a competitor in this PRD carries a primary source and the date it was checked, and is rechecked at each milestone. The PRD is the only living place for such statements: research notes are dated sources for it, and ADR 0007's dated correction is a frozen record, not a living comparison. Changing a benchmark threshold is a recorded decision.
 
 - **Precise impact** (M1, per precise language): on planted Symbol removals and caller-breaking signature changes, precise `impact` at depth 1 has recall ≥ 95% and precision ≥ 90% against checker-reported breakage, and against each other arm (Yggdrasil's syntactic-only mode, Graphify OSS) is no worse on either and at least 10 points better on one. A language that has not passed is not claimed as benchmark-verified precise; its edges keep their actual Provenance.
-- **Staleness** (M2): no missed fresh-to-stale transition on the commit-history replay, and Symbol-anchored Memories are falsely flagged in at most 5% of the cases where a commit changes their file but not the Symbol's normalized span.
+- **Staleness** (M3): no missed fresh-to-stale transition on the commit-history replay, and Symbol-anchored Memories are falsely flagged in at most 5% of the cases where a commit changes their file but not the Symbol's normalized span.
 - **Self-hosting** (M1, extended as login and the web GUI land): every outbound connection goes to a destination the Admin configured (Forges, the Login Provider, allowlisted registries, and the SMTP relay and chat platform where configured), with the server and a clean browser both captured; a sealed profile makes no connection outside the deployment.
 
 ## Milestones
 
+v1 is M0–M5. Each milestone needs only the ones before it, and items inside one are listed in build order.
+
 - **M0 — Tracer (GitHub, syntactic).** One vertical slice: control plane → sync → worker → Shard on object storage → query node → search/node/neighbors/history Verbs → CLI + MCP + Skill v0. Proves the architecture end-to-end.
-- **M1 — Precise core.** SCIP workers (Go, TypeScript/JS, Python, Rust), provenance overlay, stable cross-pass Symbol IDs and per-node content fingerprints (prerequisite for ADR 0007), callers/callees/impact, `map` Verb, GitLab support.
-- **M2 — Shared memory and the whole graph.** Opens with the Memory slice (ADR 0007): Admin-issued Member tokens if not already landed, then `remember`/`recall`/`promote`/`retract`, Anchors, code-driven staleness, Promotion. Then history/people layers, CODEOWNERS, Doc Sections, cross-repo dependency resolution, Codeberg, Forge Artifacts.
-- **M3 — Semantic + scale certification.** Embedding provider + vector Shards (opt-in), LLM Concept extraction (opt-in), webhook accelerators, 5000-repo load certification.
+- **M1 — Precise core.**
+  1. The hub `neighbors` defects, and ADR 0012's worker work (per-stage metrics, mirror, incremental history, blob cache).
+  2. ADR 0011's payload changes.
+  3. One schema bump, so the fleet re-indexes once: the tuned graph, contents segment, loose files, import bindings, per-root precise outputs, stable cross-pass Symbol IDs, fingerprints, the interface hash and parsed CODEOWNERS.
+  4. `TESTS` and `EXPORTS` edges, `callers`, `callees`, `impact` and `map`.
+  5. The precise pass for Go, TypeScript/JS, Python and Rust, then Java, with the impact benchmark per language.
+  6. The sealed profile and the egress benchmark.
+- **M2 — Organization.**
+  1. The ceremony origin, login, passkeys, device grants, MCP OAuth, Personal and Service Agents, the inbox with email copies, and the authority log with its restore gate (ADR 0009, 0014, 0015).
+  2. Teams and Forge sync with push webhooks for GitHub, GitLab and Codeberg (the last two arrive here as Forges).
+  3. Visibility with reader ceilings, widening notices and Break-glass (ADR 0008); CODEOWNERS and rule ownership with the `owners` Verb, which those notices need.
+  4. The GUI shell (`yg-web`): landing page, account, Team and admin pages. The account pages that host ceremonies come with step 1.
+- **M3 — Shared memory.**
+  1. `remember`/`recall`/`promote`/`retract`, Anchors, code-driven staleness, per-Audience Promotion and review queues, the retraction log and the `notices` Verb (ADR 0007, RFC 0001 §5.1).
+  2. The code view with Memories in its margin.
+  3. The review page.
+- **M4 — Whole graph and impact report.**
+  1. History and people layers (Contributors, identity merging, the Contributor part of `owners`), Doc Sections, Forge Artifacts, cross-repo dependency resolution, `path`/`deps`/`dependents`.
+  2. CR heads and the PR impact report, with its private notices (ADR 0013).
+  3. Communities, the second syntactic tier (C, C++, C#, Ruby, Kotlin, PHP, Swift, Scala), commit-message search, the graph page.
+  4. Semantic and hybrid search, `unit: file` ranking and semantic `recall`: embedding provider (off by default) and the vector segment.
+- **M5 — Ask and scale.**
+  1. Chat-account Bindings and Ask's LLM provider controls; the Ask panel with web capture; Slack: answers, capture and notice copies (ADR 0010, 0014, 0015). Waddle follows when its own prerequisites land and does not hold up v1.
+  2. The 5000-repo certification run.
+
+Until M2 lands, ADR 0001's model is in force: every token holder sees everything indexed, so an Admin admits only repositories that everyone using the deployment may see.
+
+Memory comes after M2 because recalling one needs Audiences and Visibility, publishing one needs a passkey on the ceremony origin, and a Proposal needs a review queue. It comes before the rest of the graph because its staleness needs only M1's stable IDs and fingerprints, and because the impact report names the Memories a change would make stale.
+
+### Release gates
+
+A milestone is released when its suite passes and every earlier suite still does. A precise language that fails its benchmark loses only its claim (above); the safety suites (isolation, ceremonies, restore, injection, leakage) allow no exception.
+
+| Milestone | Suite |
+|---|---|
+| M1 | ADR 0011's eval targets; precise impact per language; sealed profile and egress |
+| M2 | hidden-repo isolation over every Verb and transport; every ceremony end to end; a restore drill; the egress run extended to login and the GUI |
+| M3 | staleness replay; recall of a planted injection; the compounding-memory scenario; restore with retractions |
+| M4 | the report leakage suite; hybrid against lexical search; freshness SLO |
+| M5 | Ask's release gates (ADR 0010); the 5000-repo run with published numbers |
+
+Dogfooding (agents prefer the graph over grep for the navigation tasks a milestone claims) is recorded at M1, M3 and M4 and does not block.
+
+### Parity decisions
+
+Gaps against comparable tools ([matrix](https://github.com/randax/yggdrasil/blob/8cd44f9/docs/research/parity-matrix.md), [decision](https://github.com/randax/yggdrasil/issues/135)):
+
+| Gap | Decision | Where |
+|---|---|---|
+| MCP OAuth | close: Yggdrasil is the authorization server, consent is ADR 0009's passkey page, tokens are Personal Agent tokens | M2 |
+| Semantic and hybrid search, file ranking | close: `search` modes and `unit`, semantic `recall` | M4 |
+| Callers, callees, impact; path | keep | M1; M4 |
+| Language breadth | close in part: precise Java; a second syntactic tier | M1; M4 |
+| Cross-repo edges | keep: manifests and import bindings, with SCIP monikers where only precise can see | M4 |
+| Tests for a Symbol; exports | close: `TESTS` and `EXPORTS` edges | M1 |
+| Communities | close: Leiden over confidence-weighted CALLS and IMPORTS | M4 |
+| Commit-message full text | close: `search` `kind: commit` | M4 |
+| Push freshness | close: push webhooks; polling stays the truth | M2 |
+| Regex and diff-content search | defer | after v1 |
 
 ## Post-v1 directions
 
-- Per-user visibility via forge ACL mirroring (revisits ADR 0001).
+- Per-person visibility by mirroring Forge ACLs (revisits ADR 0008).
+- LLM-extracted Concepts. Removed from v1: ADR 0010 keeps the Index Server from ever sending code to a model, and bulk extraction would need its own egress, budget and restore design.
+- Regex and diff-content search over the stored contents (a `trigram` segment is reserved, ADR 0012), and precise languages beyond M1's five, driven by demand.
 - Org-local feedback-trained retrieval (graph Verb traces only; Memory Verbs contribute operational metadata, never bodies or queries, RFC 0001 §5.1): with opt-in telemetry, learn from this deployment's Verb-call traces which results actually helped agents, and rerank/fine-tune the embedding provider on it — Cursor's training loop, applied per-deployment instead of centrally.
 
 ## Risks
 
 - **SCIP indexer maturity varies by language** — mitigated by the syntactic fallback and provenance tags (ADR 0002).
 - **Builds are arbitrary code execution** — mitigated by containerized sandboxes with controlled egress; this is the security-critical surface.
-- **Scope weight** — mitigated by tracer-bullet staging; M0 is deliberately thin.
+- **Scope weight** — mitigated by tracer-bullet staging: six milestones, each resting only on earlier ones and each ending in a release gate.
 - **Identity merge errors** (Contributors across Forges) — merges are tagged and reversible like all inferred data.
 - **Memory leakage, poisoning and injection** — a promoted Memory reaches its whole Audience (ADR 0008), so a careless claim, a wrong claim or an instruction aimed at other agents spreads. Mitigated by:
   - private-on-write, with Promotion restricted and audited;
