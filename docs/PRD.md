@@ -1,6 +1,6 @@
 # Yggdrasil — Product Requirements Document
 
-Status: Draft for review · Date: 2026-06-10 · Amended 2026-11-22 (ADR 0007), 2026-11-28 (positioning) · Owner: Øyvind Randa
+Status: Draft for review · Date: 2026-06-10 · Amended 2026-11-22 (ADR 0007), 2026-11-28 (positioning), 2026-11-29 (ADR 0015) · Owner: Øyvind Randa
 
 ## Problem
 
@@ -47,7 +47,7 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
 - G8. Doc Sections as nodes with doc→code edges; CODEOWNERS-derived ownership; LLM-extracted Concepts via pluggable provider (**off by default; no source leaves the server without Admin opt-in**).
 
 ### Query
-- G9. One Verb set as the entire public contract — the graph Verbs search, map, node, neighbors, path, callers, callees, deps, dependents, owners, history, impact, plus the Memory Verbs remember, recall, promote, retract (G15) — identical across CLI, MCP, HTTP, except that acts needing a step-up factor (human publishing, Admin chain withdrawal) are refused over MCP (ADR 0007). No query language (ADR 0003).
+- G9. One Verb set as the entire public contract — the graph Verbs search, map, node, neighbors, path, callers, callees, deps, dependents, owners, history, impact, plus the Memory Verbs remember, recall, promote, retract (G15) and the read-only `notices` (G18) — identical across CLI, MCP, HTTP, except that acts needing a step-up factor (human publishing, Admin chain withdrawal) are refused over MCP (ADR 0007). No query language (ADR 0003).
 - G10. Full-text search core (code, symbols, docs, commits, artifacts); semantic search via pluggable embedding provider (off by default; when enabled the local provider is the default, external APIs explicit opt-in), shipping in M3. Hybrid lexical+semantic is the target end state: Cursor's published evals ([semsearch](https://cursor.com/blog/semsearch)) show grep+semantic beats either alone, with gains concentrating in large codebases — exactly our design point. Scheduled after the core graph proves out, by explicit decision.
 
 ### Interfaces
@@ -67,6 +67,7 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
   - Writes a secret scanner flags are rejected; per-Member quotas apply.
   - Retraction suppresses a Memory everywhere, and Admin erasure deletes its body. Both go to an append-only object-storage log (object-locked where the store supports it) that is excluded from restores and replayed before reads resume.
   - Memories live in the control plane and are covered by its backups. They are the only graph knowledge that cannot be rebuilt from git and the Forges.
+- G18. Notices reach people: every notice is kept in an inbox in the web GUI, with copies by Slack direct message and by email through the Admin's own SMTP relay. A copy never carries anything derived from a repo. Copies of security, widening and locked Admin notices cannot be turned off, and those notices survive a restore (ADR 0015).
 
 ## Non-goals (v1)
 
@@ -108,7 +109,7 @@ A positioning claim is stated in the present tense only once a release passes it
 
 - **Precise impact** (M1, per precise language): on planted Symbol removals and caller-breaking signature changes, precise `impact` at depth 1 has recall ≥ 95% and precision ≥ 90% against checker-reported breakage, and against each other arm (Yggdrasil's syntactic-only mode, Graphify OSS) is no worse on either and at least 10 points better on one. A language that has not passed is not claimed as benchmark-verified precise; its edges keep their actual Provenance.
 - **Staleness** (M2): no missed fresh-to-stale transition on the commit-history replay, and Symbol-anchored Memories are falsely flagged in at most 5% of the cases where a commit changes their file but not the Symbol's normalized span.
-- **Self-hosting** (M1, extended as login and the web GUI land): every outbound connection goes to a destination the Admin configured (Forges, the Login Provider, allowlisted registries), with the server and a clean browser both captured; a sealed profile makes no connection outside the deployment.
+- **Self-hosting** (M1, extended as login and the web GUI land): every outbound connection goes to a destination the Admin configured (Forges, the Login Provider, allowlisted registries, and the SMTP relay and chat platform where configured), with the server and a clean browser both captured; a sealed profile makes no connection outside the deployment.
 
 ## Milestones
 
