@@ -25,7 +25,7 @@ Rejected:
 - **Storing Memories in Shards.** It breaks immutability, and knowledge would depend on a rebuild.
 - **Time-based expiry for Semantic Memory,** as in GitHub Copilot Memory's 90-day default. It expires knowledge that is still true. Copilot offsets this with a per-use citation re-check; Anchors generalise that re-check to graph nodes.
 - **Making Memories org-visible on write.** One careless agent would publish a credential or a wrong claim to every Member.
-- **Scheduling Memory after M3 semantic search.** That cedes the uncrowded position to Graphify Cloud, which shipped `remember`/`recall` in October 2026 on a syntactic graph, and to Copilot Memory.
+- **Scheduling Memory after semantic search** (then M3). That cedes the uncrowded position to Graphify Cloud, which shipped `remember`/`recall` in October 2026 on a syntactic graph, and to Copilot Memory.
 
 ## Correction (2026-11-28): Memory alone is no longer uncrowded
 

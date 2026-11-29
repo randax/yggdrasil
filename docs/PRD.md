@@ -64,7 +64,7 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
 - G17. Safe sharing:
   - Memories are private on write. Promotion, and affirming a stale shared Memory, are explicit, audited and limited to Members granted the right (by default human Members). By default an agent's promotion becomes a Proposal that waits in the target Audience's review queue; an Admin may explicitly grant an agent the right.
   - A Memory is recallable only by Members in its Audience, and only while every repo it anchors to is in the caller's effective view (ADR 0008).
-  - Writes a secret scanner flags are rejected; per-Member quotas apply.
+  - Writes a secret scanner flags are rejected; quotas apply per human, their Personal Agents included.
   - Retraction suppresses a Memory everywhere, and Admin erasure deletes its body. Both go to an append-only object-storage log (object-locked where the store supports it) that is excluded from restores and replayed before reads resume.
   - Memories live in the control plane and are covered by its backups. They are the only graph knowledge that cannot be rebuilt from git and the Forges.
 - G18. Notices reach people: every notice is kept in an inbox in the web GUI, with copies by Slack direct message and by email through the Admin's own SMTP relay. A copy never carries anything derived from a repo. Copies of security, widening and locked Admin notices cannot be turned off, and those notices survive a restore (ADR 0015).
@@ -91,7 +91,7 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
 | Freshness (webhook path) | p50 ≤ 3 min to syntactic layers |
 | Full-org re-index | overnight with ~40 workers (≈ 5000 repos × ~4 worker-min) |
 | Durability | All Shards rebuildable from git + Forge APIs; Postgres is the only stateful backup target besides object storage |
-| Security | Sandboxed builds (SCIP runs repo-controlled code), bearer tokens, default-deny external providers |
+| Security | Sandboxed builds (SCIP runs repo-controlled code), login and agent tokens bound by passkey (ADR 0009), default-deny external providers |
 
 A **cold search** is the first query against a freshly published Shard with an empty local Shard cache. It includes the object-storage round-trip plus FTS segment download and unpack, so its latency scales with Shard size and object-store latency. Observed by a documented run of `cold_search_latency_is_documented` against the dev-compose MinIO with a tiny fixture Shard: cold ≈ 22 ms first search, ≈ 11 ms immediately warm — the cold premium here covers the manifest and FTS-archive fetches from the loopback object store plus a small unpack; production Shards pay the same shape scaled by segment size and store latency. The smoke test emits both figures (visible with --nocapture) and applies only a generous 30 s sanity bound to the cold path; it documents the long tail rather than making it a performance gate.
 
@@ -119,24 +119,24 @@ v1 is M0–M5. Each milestone needs only the ones before it, and items inside on
 - **M1 — Precise core.**
   1. The hub `neighbors` defects, and ADR 0012's worker work (per-stage metrics, mirror, incremental history, blob cache).
   2. ADR 0011's payload changes.
-  3. One schema bump, so the fleet re-indexes once: the tuned graph, contents segment, loose files, import bindings, per-root precise outputs, stable cross-pass Symbol IDs, fingerprints, the interface hash and parsed CODEOWNERS.
-  4. `TESTS` and `EXPORTS` edges, `callers`, `callees`, `impact` and `map`.
+  3. One schema bump, so the fleet re-indexes once: the tuned graph, contents segment, loose files, import bindings, per-root precise outputs, stable cross-pass Symbol IDs, fingerprints, the interface hash, `TESTS` and `EXPORTS` edges, and parsed CODEOWNERS.
+  4. `callers`, `callees`, `impact` and `map`.
   5. The precise pass for Go, TypeScript/JS, Python and Rust, then Java, with the impact benchmark per language.
   6. The sealed profile and the egress benchmark.
 - **M2 — Organization.**
-  1. The ceremony origin, login, passkeys, device grants, MCP OAuth, Personal and Service Agents, the inbox with email copies, and the authority log with its restore gate (ADR 0009, 0014, 0015).
+  1. The ceremony origin, login, passkeys, device grants, MCP OAuth, Personal and Service Agents, `yg-web` with the account and notices pages, the inbox with email copies, and the authority log with its restore gate (ADR 0009, 0014, 0015).
   2. Teams and Forge sync with push webhooks for GitHub, GitLab and Codeberg (the last two arrive here as Forges).
   3. Visibility with reader ceilings, widening notices and Break-glass (ADR 0008); CODEOWNERS and rule ownership with the `owners` Verb, which those notices need.
-  4. The GUI shell (`yg-web`): landing page, account, Team and admin pages. The account pages that host ceremonies come with step 1.
+  4. The landing, Team and admin pages.
 - **M3 — Shared memory.**
-  1. `remember`/`recall`/`promote`/`retract`, Anchors, code-driven staleness, per-Audience Promotion and review queues, the retraction log and the `notices` Verb (ADR 0007, RFC 0001 §5.1).
+  1. `remember`/`recall`/`promote`/`retract`, Anchors, code-driven staleness, per-Audience Promotion and review queues, the log's Memory entries and the `notices` Verb (ADR 0007, RFC 0001 §5.1).
   2. The code view with Memories in its margin.
   3. The review page.
 - **M4 — Whole graph and impact report.**
   1. History and people layers (Contributors, identity merging, the Contributor part of `owners`), Doc Sections, Forge Artifacts, cross-repo dependency resolution, `path`/`deps`/`dependents`.
   2. CR heads and the PR impact report, with its private notices (ADR 0013).
   3. Communities, the second syntactic tier (C, C++, C#, Ruby, Kotlin, PHP, Swift, Scala), commit-message search, the graph page.
-  4. Semantic and hybrid search, `unit: file` ranking and semantic `recall`: embedding provider (off by default) and the vector segment.
+  4. Semantic and hybrid search, `unit: file` ranking and semantic `recall`: embedding provider (off by default, with its own recipient, egress approvals and query check) and the vector segment.
 - **M5 — Ask and scale.**
   1. Chat-account Bindings and Ask's LLM provider controls; the Ask panel with web capture; Slack: answers, capture and notice copies (ADR 0010, 0014, 0015). Waddle follows when its own prerequisites land and does not hold up v1.
   2. The 5000-repo certification run.
@@ -147,7 +147,7 @@ Memory comes after M2 because recalling one needs Audiences and Visibility, publ
 
 ### Release gates
 
-A milestone is released when its suite passes and every earlier suite still does. A precise language that fails its benchmark loses only its claim (above); the safety suites (isolation, ceremonies, restore, injection, leakage) allow no exception.
+A milestone is released when its suite passes and every earlier suite still does. A precise language that fails its benchmark loses only its claim (above); the safety suites (isolation, ceremonies, restore, per-Audience Memory, injection, report leakage, Ask's leak and injection gates) allow no exception.
 
 | Milestone | Suite |
 |---|---|

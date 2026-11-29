@@ -5,7 +5,7 @@ Companion docs: [PRD](./PRD.md) · [RFC 0001](./rfc/0001-yggdrasil-v1.md) · [AD
 
 ## Overview
 
-One Rust binary, three roles. Stateless compute around two stateful, self-hostable systems: Postgres (control plane) and S3-compatible object storage (Shards).
+One Rust binary, four roles (`api`, `worker`, `ask`, `all`). Stateless compute around two stateful, self-hostable systems: Postgres (control plane) and S3-compatible object storage (Shards).
 
 ```
             Forges (GitHub / GitLab / Codeberg)
@@ -39,7 +39,7 @@ One Rust binary, three roles. Stateless compute around two stateful, self-hostab
 ## Components
 
 ### Control plane (Postgres)
-System of record: Forge connections, repo registry + discovery state, sync cursors, job queue (`SELECT … FOR UPDATE SKIP LOCKED`), Shard pointers, Members + bearer tokens, the cross-repo indexes (package → repo and repo → repo dependency edges for `deps`/`dependents`, and a symbol-level reference index that bounds `callers`/`impact` fan-out to the repos that reference a Symbol, ADR 0012), Contributor identity merges, and (from M3) Memories — knowledge asserted by Members (human or agent) and anchored to graph nodes, the only graph knowledge that cannot be rebuilt from git and the Forges (ADR 0007). Everything else is rebuildable, except the Memory retraction/erasure log, which lives under a dedicated object-storage prefix (object-locked where the store supports it) and must never be rolled back (RFC 0001 §5.1); Postgres and object storage are the only backup targets.
+System of record: Forge connections, repo registry + discovery state, sync cursors, job queue (`SELECT … FOR UPDATE SKIP LOCKED`), Shard pointers, Members, logins and credentials, the cross-repo indexes (package → repo and repo → repo dependency edges for `deps`/`dependents`, and a symbol-level reference index that bounds `callers`/`impact` fan-out to the repos that reference a Symbol, ADR 0012), Contributor identity merges, and (from M3) Memories — knowledge asserted by Members (human or agent) and anchored to graph nodes, the only graph knowledge that cannot be rebuilt from git and the Forges (ADR 0007). Everything else is rebuildable, except the authority log (from M2; Memory entries from M3) and, from M4, the impact report's comment-intent journal, each under a dedicated object-storage prefix (object-locked where the store supports it) that must never be rolled back (RFC 0001 §5.2, ADR 0013); Postgres and object storage are the only backup targets.
 
 ### Sync service
 Per-Forge adapters behind one trait: discovery (orgs/groups → repos, include/exclude rules, private = opt-in), poll loop with conditional requests against rate-limit budgets, optional webhook receiver as accelerator (poll always reconciles, so missed webhooks only cost latency, never correctness). Emits jobs: `fetch`, `index_syntactic`, `index_precise`, `extract_{history,docs,owners,artifacts}`, `embed`.

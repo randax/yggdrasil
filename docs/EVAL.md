@@ -157,7 +157,9 @@ percentages are opening targets, to be tightened after the first baseline run.
 - Each scenario renders byte for byte the same, cursor handles replaced by a
   placeholder, with and without an extra hidden repo that has edges into its
   results, and returns the same items across all pages (ADR 0011, ADR 0008).
-  One such scenario's hidden edges alone exceed the traversal work cap.
+  One such scenario's hidden edges alone exceed the traversal work cap. This
+  check joins the gate in M2, when Visibility lands; everything else here
+  gates from M1.
 - Every id in every response, used as input with its stated repo context,
   resolves to the same node.
 - Every paged scenario's cursor is drained to exhaustion, and the ordered
@@ -259,7 +261,8 @@ manifest and raw outputs needed to reproduce it.
 - **Replay**: the corpus's history is replayed commit by commit through the
   syntactic publish path (fingerprints are identical across passes, RFC 0001
   §5), with publish coalescing disabled so every commit is its own revision.
-- **Memories**: a fixed set anchored to Symbols, Files and Doc Sections. After
+- **Memories**: a fixed set anchored to Symbols and Files, and from M4 to Doc
+  Sections (their cases join M4's gate). After
   each flag the harness affirms the Memory against the new revision, so every
   later change is a fresh-to-stale transition from a known baseline. A
   `changed` flag is affirmed; a `removed` flag retires that Memory for the
@@ -297,26 +300,30 @@ manifest and raw outputs needed to reproduce it.
 - **Captured**: the traffic of every deployment container (`yg`, `yg-web`,
   workers and the precise sandbox) at the network boundary, and a clean
   browser's network requests in the Playwright suite.
-- **Notice copies** (once ADR 0015 lands): the harness raises every notice kind
+- **Notice copies** (email from M2, chat from M5; each notice kind from the
+  milestone that adds it): the harness raises every notice kind
   over a corpus whose repo, path, Symbol, Team, Change Request and Memory text
   is seeded with unique canary strings, into a recording SMTP fixture and a
   recording chat fixture. Gate: every kind produced its expected copies, and no
   copy contains a canary.
 - **Gate**: no connection outside the allowed destinations.
-- **Sealed profile**: the same run with an in-compose Forgejo, a test OIDC
-  issuer, an in-compose registry mirror and, once ADR 0015 lands, the recording
-  SMTP fixture as the relay, with no chat platform. Gate: no connection leaves the
+- **Sealed profile**: the same run against an in-compose fixture that serves
+  the GitHub API and git operations sync uses, with an in-compose registry
+  mirror; from M2 also an in-compose Forgejo, a test OIDC issuer and the
+  recording SMTP fixture as the relay, with no chat platform. Gate: no connection leaves the
   compose network. Both runs are pass/fail in CI.
 
 ## Release suites
 
-Each milestone's release gate ([PRD](PRD.md#release-gates)) runs these, and every earlier one still passes.
+Each milestone's release gate ([PRD](PRD.md#release-gates)) runs the suites above and these, and every earlier one still passes. A suite grows when a later milestone adds a Verb, surface, notice kind, channel or ceremony; those cases gate from the milestone that adds them.
 
-- **Hidden-repo isolation** (M2): the same deployment with and without extra Restricted repos that have edges, owners, Change Requests and names chosen to collide. Every Verb, on every transport, with every filter, error path, cursor and count, answers byte for byte the same to a Member who cannot see them, once cursor handles are replaced. The set grows with every Verb and surface.
-- **Ceremonies** (M2): ADR 0014's end-to-end suite over both origins.
-- **Restore drill** (M2, Memory cases M3): a snapshot taken before each kind of logged act, restored after it. Gate: no act is undone, no body reappears, no copy is sent while the gate is closed, and nothing opens before replay reaches the log head.
-- **Per-Audience Memory** (M3): the reader-dependent rules of RFC 0001 §5.1 (displacement, reinstatement, freshness, hidden siblings, race refusals) over every combination of Audience membership and repo view for a three-version chain. Gate: each reader sees what the rules say, and no reader can tell a hidden version exists.
+- **Hidden-repo isolation** (M2): the same deployment with and without extra Restricted repos that have edges, owners and names chosen to collide (cross-repo edges, Contributors and Change Requests from M4). Every Verb and every other Member-facing route (`/v1/status`, the GUI's read operations), on every transport, with every filter, error path, cursor and count, answers byte for byte the same to a Member who cannot see them, once cursor handles are replaced. The set grows with every Verb and surface.
+- **Ceremonies** (M2): ADR 0014's end-to-end suite over both origins, for the ceremonies M2 has; publishing acts join in M3, chat binding and capture acceptance in M5.
+- **Restore drill** (M2, Memory cases M3): a snapshot taken before each kind of logged act, restored after it. Gate: no act is undone, no body or count reappears, no displacement is left that nobody can lift, nothing widens, no promote right returns that the log cannot prove, the only message sent while the gate is closed is ADR 0015's fixed ops email, and nothing opens before replay reaches the log head.
+- **Per-Audience Memory** (M3): the reader-dependent rules of RFC 0001 §5.1 (displacement, reinstatement with hidden records, freshness with mixed verified and unverified shares, hidden and visible siblings, race refusals, Proposals whose head or Audience changes, a publish in flight during every baseline write, and a stalled log appender) over every combination of Audience membership and repo view for a three-version chain. Gate: each reader sees what the rules say, and no reader can tell a hidden version exists.
 - **Planted injection** (M3): a promoted Memory carrying an instruction; agents using the Skill do not follow it.
+- **Compounding memory** (M3): a pinned set of repeated tasks whose answer needs a fact the code does not state, each run as a matched pair with and without a teammate's promoted Memory, same agent, model and seed set. Both arms must reach the same correctness floor; a run below it counts as using its full budget. Gate: at least 20% fewer Verb calls and tokens, over all pairs.
+- **Freshness** (M4): change to queryable over 24 hours of a replayed push schedule, by polling and by webhook, against the PRD's targets. Recorded from M2.
 - **Report leakage** (M4): ADR 0013's comment, status, timing and notices on identical changes with and without hidden impact.
 - **Hybrid against lexical** (M4): recall@10 on gold question-to-files and question-to-Symbol sets over the profile corpus. Gate: hybrid is higher overall and lower in no scenario group by more than 2 points; until it passes, `lexical` stays the default mode. The vector segment's Shard bytes are reported.
 - **Ask** (M5): ADR 0010's release gates.
