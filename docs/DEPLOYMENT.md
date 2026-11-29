@@ -7,6 +7,10 @@
 > second hostname (for example `auth.yg.example`) that needs its own DNS
 > record and TLS certificate. It is not built yet.
 
+> **Access today (ADR 0001):** every token holder sees everything indexed.
+> Until Visibility lands in M2 (ADR 0008), admit only repositories that
+> everyone using the deployment may see.
+
 The reference deployment is one `yg serve --role=all` container with Postgres
 for control-plane state and RustFS for Shard objects. It is intended as a
 single-host starting point. Put TLS and any public access control in a reverse

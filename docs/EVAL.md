@@ -307,3 +307,17 @@ manifest and raw outputs needed to reproduce it.
   issuer, an in-compose registry mirror and, once ADR 0015 lands, the recording
   SMTP fixture as the relay, with no chat platform. Gate: no connection leaves the
   compose network. Both runs are pass/fail in CI.
+
+## Release suites
+
+Each milestone's release gate ([PRD](PRD.md#release-gates)) runs these, and every earlier one still passes.
+
+- **Hidden-repo isolation** (M2): the same deployment with and without extra Restricted repos that have edges, owners, Change Requests and names chosen to collide. Every Verb, on every transport, with every filter, error path, cursor and count, answers byte for byte the same to a Member who cannot see them, once cursor handles are replaced. The set grows with every Verb and surface.
+- **Ceremonies** (M2): ADR 0014's end-to-end suite over both origins.
+- **Restore drill** (M2, Memory cases M3): a snapshot taken before each kind of logged act, restored after it. Gate: no act is undone, no body reappears, no copy is sent while the gate is closed, and nothing opens before replay reaches the log head.
+- **Per-Audience Memory** (M3): the reader-dependent rules of RFC 0001 §5.1 (displacement, reinstatement, freshness, hidden siblings, race refusals) over every combination of Audience membership and repo view for a three-version chain. Gate: each reader sees what the rules say, and no reader can tell a hidden version exists.
+- **Planted injection** (M3): a promoted Memory carrying an instruction; agents using the Skill do not follow it.
+- **Report leakage** (M4): ADR 0013's comment, status, timing and notices on identical changes with and without hidden impact.
+- **Hybrid against lexical** (M4): recall@10 on gold question-to-files and question-to-Symbol sets over the profile corpus. Gate: hybrid is higher overall and lower in no scenario group by more than 2 points; until it passes, `lexical` stays the default mode. The vector segment's Shard bytes are reported.
+- **Ask** (M5): ADR 0010's release gates.
+- **Scale** (M5): the 5000-repo synthetic run, with numbers published.

@@ -64,7 +64,7 @@ Three ideas run through the rules:
 ### Memories in answers
 
 - A fresh Memory is cited with a distinct marker naming its author (where the asker may see them), its Audience and its date, and is phrased as what a teammate recorded, never in the graph's voice.
-- A stale Memory never supports a claim. It may appear only as history ("a note on this code predates its last change"), with a link.
+- A Memory is fresh or stale as RFC 0001 §5.1 judges it for the answer's readers. A stale Memory never supports a claim. It may appear only as history ("a note on this code predates its last change"), with a link.
 - When a Memory disagrees with the graph, the graph leads and the Memory is shown as a possibly outdated note. `unverified` Memories never appear, since `recall` omits them.
 
 ### Prompt injection
@@ -165,7 +165,7 @@ Three layouts were [prototyped](https://github.com/randax/yggdrasil/tree/prototy
 
 ### Restore
 
-Ask's authority state is under the restore gate (RFC 0001 §5.1), like ADR 0009's tables: the LLM provider configuration and its locality, per-repo egress approvals, Chat-account Bindings and shared-account declarations, registered surfaces, Team-bound channels, non-reader bot registrations and the Ask token. Pending binding ceremonies are bound to the deployment's generation, so a restore invalidates them. Where the authority-revision log cannot prove this state complete, it fails closed: the provider is disabled and its egress approvals cleared; the Ask token is revoked and must be issued afresh as a widening; every registered surface is disabled until re-registered; bindings, Team-bound channels and non-reader registrations are disabled; and self-binding stays closed until an Admin re-confirms the shared-account declarations. Each is re-established under its usual rules.
+Ask's authority state is under the restore gate (RFC 0001 §5.2), like ADR 0009's tables: the LLM provider configuration and its locality, per-repo egress approvals, Chat-account Bindings and shared-account declarations, registered surfaces, Team-bound channels, non-reader bot registrations and the Ask token. Pending binding ceremonies are bound to the deployment's generation, so a restore invalidates them. Where the authority-revision log cannot prove this state complete, it fails closed: the provider is disabled and its egress approvals cleared; the Ask token is revoked and must be issued afresh as a widening; every registered surface is disabled until re-registered; bindings, Team-bound channels and non-reader registrations are disabled; and self-binding stays closed until an Admin re-confirms the shared-account declarations. Each is re-established under its usual rules.
 
 ### Eval
 
@@ -208,4 +208,4 @@ An Ask eval runs on the Shard profile's 36-repo corpus, shared with the agent-ef
 - **Accepted residual risks:** a compromised Ask host reads what its bound Members could, within surface ceilings and the egress set, can plant held captures for a bound Member with false provenance, or undo ones still held, and can suppress chat copies of notices, report them sent, and use the revoke-only links they carry (ADR 0015); a person can type short confidential text into a question that goes to an external provider, which no span check can catch; a shared chat account that is neither marked by the platform nor declared by an Admin gives everyone using it the binder's view; an asker who shares a transcript for evaluation discloses whatever they pasted into it; and where a channel question quotes text that may not go to the provider, an abstention where a public answer was possible can suggest to its readers that the quotation matched something the asker can see, the one exception to the zero-leak gate.
 - How notices reach people is [ADR 0015](0015-notice-inbox-and-channel-copies.md). How a cited answer looks is decided under *Presentation*; Waddle's rendering follows it when its adapter can be built.
 - Every authority record this ADR adds must be revision-ordered and serialised against the acts that change it, as ADR 0009 requires of its own; the implementation RFC owns those orderings, the exact platform scopes and the cache invalidation, and its tests must cover them.
-- RFC 0001 does not yet describe Ask. It is added in the map's RFC consolidation step; until then this ADR wins.
+- It lands in M5, Slack included; until then notice copies travel by email only. Waddle's adapter does not hold up v1. Tables are in RFC 0001 §2.

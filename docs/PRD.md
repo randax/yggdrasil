@@ -153,7 +153,7 @@ A milestone is released when its suite passes and every earlier suite still does
 |---|---|
 | M1 | ADR 0011's eval targets; precise impact per language; sealed profile and egress |
 | M2 | hidden-repo isolation over every Verb and transport; every ceremony end to end; a restore drill; the egress run extended to login and the GUI |
-| M3 | staleness replay; recall of a planted injection; the compounding-memory scenario; restore with retractions |
+| M3 | staleness replay; recall of a planted injection; per-Audience Memory; the compounding-memory scenario; the restore drill's Memory cases |
 | M4 | the report leakage suite; hybrid against lexical search; freshness SLO |
 | M5 | Ask's release gates (ADR 0010); the 5000-repo run with published numbers |
 
