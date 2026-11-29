@@ -140,7 +140,7 @@ The continuous process by which an Index Server converges with forge reality: gi
 _Avoid_: Mirror, import, crawl
 
 **Verb**:
-A named operation in the public contract — a graph query (e.g. callers, impact, owners) a Memory operation (remember, recall, promote, retract), or reading one's own notices — exposed identically via CLI, MCP, and HTTP, except that step-up acts (a human Member's promote, accept and shared affirm, and an Admin's chain-wide retract) are refused over MCP (ADR 0007).
+A named operation in the public contract — a graph query (e.g. callers, impact, owners) a Memory operation (remember, recall, promote, retract), or reading one's own notices — exposed identically via CLI, MCP, and HTTP, except that step-up acts (a human Member's promote, accept, reinstate and shared affirm, and an Admin's chain-wide retract) are refused over MCP (ADR 0007).
 _Avoid_: Endpoint, command, tool (interface-specific words for the same thing)
 
 **Skill**:
