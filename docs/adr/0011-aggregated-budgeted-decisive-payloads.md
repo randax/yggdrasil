@@ -62,7 +62,7 @@ ADR 0006 keeps every candidate of an ambiguous call site. How a payload shows th
 ### One call can describe a Symbol
 
 - `node` takes `include` and returns a card: the Symbol's signature and doc summary, then each requested section, ranked and cut under one shared budget. Every requested section is guaranteed a minimum share of the budget, divided by twice the number of sections requested; the remainder goes by rank, and each section ends with its own "+N more" and the call that fetches the rest.
-- The sections are defined by edges and Verbs: `callers` and `callees` (CALLS) and `history` (the `history` Verb) exist today. `tests` (a `TESTS` edge kind) and `exports` (an `EXPORTS` edge kind) are decided in M1 by the parity decision on the map. `owners` (CODEOWNERS) arrives in M2. Memories are never part of the card, because derived Verbs never return Memories (ADR 0007): from M2 the card ends with a pointer such as "3 Memories anchored here (1 stale): `recall anchor=<id>`", whose count is computed under `recall`'s Audience and visibility rules and never cached across Members. A section is not advertised in the tool schema until its data exists; requesting it earlier is refused with a typed unsupported-section error, never answered with an empty section that would read as "none".
+- The sections are defined by edges and Verbs: `callers` and `callees` (CALLS) and `history` (the `history` Verb) exist today. `tests` (a `TESTS` edge kind) and `exports` (an `EXPORTS` edge kind) land in M1. `owners` (CODEOWNERS) arrives in M2. Memories are never part of the card, because derived Verbs never return Memories (ADR 0007): from M3 the card ends with a pointer such as "3 Memories anchored here (1 stale): `recall anchor=<id>`", whose count is computed under `recall`'s Audience and visibility rules and never cached across Members. A section is not advertised in the tool schema until its data exists; requesting it earlier is refused with a typed unsupported-section error, never answered with an empty section that would read as "none".
 
 ### MCP gets one compact rendering
 
@@ -72,7 +72,7 @@ ADR 0006 keeps every candidate of an ambiguous call site. How a payload shows th
 
 ### Order of work
 
-These wire changes land first in M1, before `callers`, `callees`, `impact` and `map`, so those Verbs are born in this shape. The defect "neighbors direction filter drops callers on hub nodes" is fixed before them, since every caller measurement depends on it. The map's milestone step may move the slot, not the order.
+These wire changes land first in M1, before `callers`, `callees`, `impact` and `map`, so those Verbs are born in this shape. The defect "neighbors direction filter drops callers on hub nodes" is fixed before them, since every caller measurement depends on it.
 
 ### Measuring it
 

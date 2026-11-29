@@ -55,9 +55,6 @@ _Avoid_: Source, origin (both overloaded in this domain)
 **Doc Section**:
 A heading-delimited unit of a markdown document, addressable as a graph node with edges to the code it mentions.
 
-**Concept**:
-An entity extracted semantically (by an LLM provider) from docs or media, as opposed to structurally extracted entities.
-
 **Contributor**:
 A person appearing in synced repositories' history or forge artifacts, identity-merged across forges.
 _Avoid_: User, author, committer (git-mechanical terms)
@@ -143,7 +140,7 @@ The continuous process by which an Index Server converges with forge reality: gi
 _Avoid_: Mirror, import, crawl
 
 **Verb**:
-A named operation in the public contract — a graph query (e.g. callers, impact, owners) a Memory operation (remember, recall, promote, retract), or reading one's own notices — exposed identically via CLI, MCP, and HTTP, except that step-up acts (a human Member's promote, accept and shared affirm, and an Admin's chain-wide retract) are refused over MCP (ADR 0007).
+A named operation in the public contract — a graph query (e.g. callers, impact, owners) a Memory operation (remember, recall, promote, retract), or reading one's own notices — exposed identically via CLI, MCP, and HTTP, except that step-up acts (a human Member's promote, accept, reinstate and shared affirm, and an Admin's chain-wide retract) are refused over MCP (ADR 0007).
 _Avoid_: Endpoint, command, tool (interface-specific words for the same thing)
 
 **Skill**:
@@ -191,3 +188,31 @@ _Avoid_: Request, submission, pull request
 **Promotion**:
 Widening a Memory's Audience, its Scope, or both. Its Audience can grow from its author's private overlay to one or more Teams, or to the whole Organization. Its Scope can widen from repo to cross-repo. Promotion makes knowledge learned narrowly available to more Members. The promote right is held per Audience: for each Team, and for the Organization as a whole. A Team's human Members hold its right by default; agent Members hold none unless explicitly granted. A Member without the right for the target Audience can only propose, and a holder of that right decides. Episodic (session-scoped) Memory is never promoted; a lesson worth keeping from a session is written as a new Semantic Memory.
 _Avoid_: Publish, share, merge
+
+**Baseline**:
+What an Audience last vouched a Memory against: the content fingerprints of its Anchors. The Memory is stale for that Audience once the published code differs from it, until someone affirms it.
+_Avoid_: Snapshot, version
+
+**Affirmation**:
+A holder of an Audience's promote right vouching that a Memory still holds for the code as it is now. It clears staleness for that Audience only; a reader sees the Memory as fresh if any Audience they share it through has affirmed it.
+_Avoid_: Renewal, approval
+
+**Correction**:
+A Memory that supersedes another. Once promoted to an Audience it **displaces** the older version for that Audience's Members who can see everything it anchors, and for no one else. Retracting it does not bring the older version back.
+_Avoid_: Edit, update
+
+**Reinstatement**:
+Lifting a displacement for one Audience, by a holder of its promote right, after the Correction is gone.
+_Avoid_: Undo, restore (that is a database restore)
+
+**Reader Ceiling**:
+The repositories and Audiences an artifact read by several people may draw on: what every one of them may see. The server sets it from where the artifact will be read, never from the agent that writes it.
+_Avoid_: Filter, scope
+
+**Authority Log**:
+The append-only record, outside the database, of every act that must survive a database restore: who may see or do what, and which Memories were withdrawn or displaced.
+_Avoid_: Audit log (that is a record for people, inside the database)
+
+**Restore Gate**:
+The state in which no Member is served after a database restore, until authority has been rebuilt from the Authority Log and confirmed.
+_Avoid_: Maintenance mode

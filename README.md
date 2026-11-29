@@ -22,17 +22,17 @@ roadmap from behavior that exists today.
 - exposes Prometheus metrics for Verb latency and response size, job queue
   depth, Forge poll lag, and Shard-cache activity.
 
-**M1–M3 — planned.** Compiler-precise indexing, the other eight v1 Verbs,
-GitLab and Codeberg support, the remaining graph layers, semantic retrieval,
-webhook acceleration, and scale certification are roadmap work, not current
-capabilities. See the [PRD milestones](docs/PRD.md#milestones) for their intended
+**M1–M5 — planned.** Compiler-precise indexing, login, Teams and Visibility,
+GitLab and Codeberg support, Memories, the web GUI, the remaining Verbs and
+graph layers, the PR impact report, semantic retrieval, Ask, and scale
+certification are roadmap work, not current capabilities. See the [PRD milestones](docs/PRD.md#milestones) for their intended
 sequence and [TODO-ISSUES.md](TODO-ISSUES.md) for the implementation tracker.
 
 ## Design documents
 
 | Document | What it answers |
 |---|---|
-| [PRD](docs/PRD.md) | What we're building, for whom, and the M0–M3 milestones |
+| [PRD](docs/PRD.md) | What we're building, for whom, and the M0–M5 milestones |
 | [Architecture (ARD)](docs/ARCHITECTURE.md) | Components, data flow, deployment topologies, NFRs |
 | [RFC 0001](docs/rfc/0001-yggdrasil-v1.md) | The full v1 technical design — comments welcome |
 | [ADRs](docs/adr/) | Why the load-bearing decisions went the way they did |
