@@ -35,10 +35,10 @@ Three ideas run through the rules:
 ### Capture
 
 - A Memory is captured only from an explicit human gesture: a Slack message shortcut on a message the person chose, or a capture command in Waddle or the web box. Ask never reads a channel in the background, so "chat platforms are surfaces only, never ingested" still holds.
-- The bound human is the Memory's author. Ask writes it on their behalf into *their* private overlay, recording "captured via Ask from <surface>", a permalink to the message and the original message author's platform identity as provenance.
-- A chat capture lands **held**: no one recalls it, the author's Personal Agents included, until the Member accepts it in a web session (no step-up needed), where they see its full text. This keeps text an attacker posted in a channel, or captured from a hijacked chat account, from reaching the Member's coding agents unseen. Once accepted it is recalled like any Memory, as untrusted data, and keeps its "captured from chat" provenance and original author. The confirmation flags a capture of a message whose author is unbound or external.
+- The bound human is the Memory's author. Ask writes it on their behalf into *their* private overlay, recording "captured via Ask from <surface>", a permalink to the message and the original message author's platform identity as provenance. The Member may edit the text before saving; the provenance then also says "edited from the message". A web capture records the web box and, for text selected from an answer, "from an Ask answer".
+- Every capture, from chat or the web box, lands **held**: no one recalls it, the author's Personal Agents included, until the Member accepts it in a web session on the ceremony origin (no step-up needed, [ADR 0014](0014-web-gui-stack.md)), where they see its full text. This keeps text an attacker posted in a channel, or captured from a hijacked chat account or by a script in the web app, from reaching the Member's coding agents unseen. Once accepted it is recalled like any Memory, as untrusted data, and keeps its capture provenance and original author. The confirmation flags a capture of a message whose author is unbound or external.
 - Before writing, Ask proposes Anchors by searching within the asker's view and the surface's ceiling, and the human confirms or edits them. Every repo the captured text discloses must be anchored (ADR 0008).
-- The capture reply offers an undo (an author `retract`, already allowed over MCP) and a link to the web GUI, where promotion happens with step-up. Chat never carries the step-up factor.
+- The capture reply offers an undo until the capture is accepted (an author `retract`, already allowed over MCP) and a link to the web GUI, where promotion happens with step-up. Chat never carries the step-up factor.
 
 ### LLM provider and egress
 
@@ -51,7 +51,7 @@ Three ideas run through the rules:
 ### What Ask may call
 
 - Read Verbs (`node`, `neighbors`, `search`, `history`, and each read Verb as it lands, such as `map`, `callers`, `impact` and `owners`, but never `notices`, ADR 0015) and `recall`, all on behalf of the asker.
-- `remember` only from a capture, after the human confirms its Anchors; `retract` only as the undo on a capture that same human just made.
+- `remember` only from a capture, after the human confirms its Anchors; `retract` only as the undo on a held capture that same human made.
 - Never `promote`, accepting a proposal, affirming, a chain retract or any admin route. The server already refuses step-up acts over MCP.
 - Each answer has a budget of tool calls and tokens (for example 12 calls), so one question cannot fan out without bound.
 
@@ -118,6 +118,30 @@ Retrieved code, comments, documents, Memory bodies and the chat question are all
 - Facts the adapter cannot establish fall to the narrower row. Results are cached per conversation, invalidated by join and leave events, and re-checked when older than 5 minutes at the moment an answer is posted.
 - When a conversation's row is narrower than the asker wants, Ask offers "answer me privately", which continues in a direct message under that row of ADR 0008.
 
+### Presentation
+
+Three layouts were [prototyped](https://github.com/randax/yggdrasil/tree/prototype/chat-answers) on Slack and in the web panel ([resolution](https://github.com/randax/yggdrasil/issues/150)): footnotes, a ledger of claims, and a brief with evidence on demand. Footnotes won on both.
+
+**The answer.**
+
+- **Order:** prose with a numbered citation link on every factual sentence; the sources from the index under "From the code" and the index revision, each with its link, its place and its Provenance; the Memories teammates recorded; stale history last. A source read from another revision names it. Every adapter keeps this order.
+- **Two voices.** What the index says and what a person recorded never look alike. Slack sets the first in code text and the second as a quote signed with its author, Audience and date; the web panel uses ADR 0014's treatments. No meaning rests on an emoji or a colour alone.
+- **Uncertainty is said in words.** A candidate edge reads "syntactic, 1 of 3 candidates" in its source and "possibly" in its sentence. A Memory that disagrees with the graph is introduced by "A teammate recorded something different. It may be outdated." A stale Memory shows only "A note on this code predates its last change", with a link, never its text.
+- **Length.** One message or panel answer, never split. Opening caps, tuned against the evaluation set: Slack 6 sentences, 10 sources and 2 Memories; the web 12, 25 and 5. Sentences are cut whole from the end, each with the sources only it cites, and a disagreeing Memory is kept ahead of any other. The cut is stated, with "at least" where ADR 0011's work cap cut the count, and links to the cited node's list on the graph page, which checks the reader's view when opened. Where no one node stands for the rest, it says "…and more; ask a narrower question". A cut never counts anything outside what the answer retrieved.
+- **Safe text.** Text from the model, the index or a Memory is escaped, so it cannot form a link, a mention or markup. Only links Ask built are live, and previews are off. Slack's notification text is the prose without its sources. An answer is not stored (above), so nothing links to one.
+
+**Waiting.** A question gets one thread message, "Looking…", edited into the answer, so each question leaves one message. It never names what Ask is reading. The readers are checked when the answer is written into it, as at any post; if the row narrowed meanwhile, the answer is computed afresh under the new row. A turn that fails or is stopped becomes "I couldn't finish this one. Ask me again." The web panel shows how many lookups are used and a stop control.
+
+**Fixed lines.** Abstaining, being paused and failing read the same in every channel. Anything about the asker alone (a suspended binding, their own quota, text that may not go to the provider) reaches only them, while the channel sees an abstention.
+
+**Answering privately.** The offer appears with every reply in the guest row, and with every abstention in any other channel row. It depends on the row and on whether Ask abstained, never on what was left out. Slack sends it as an ephemeral message whose one button works only for the asker; an unbound asker gets the linking prompt instead. A guest-row reply also ends with "Answers in this channel use public repositories only." A partial answer in another row carries no offer.
+
+**Linking.** Self-binding runs in a direct message: the reason, the single-use link, the platform id the page must show, and the place to type the code. In the channel the asker alone sees that a direct message was sent, or, if it could not be, that they should open one with Ask. The binding ends with "Linked. Ask me again."; the earlier question is not answered by itself, because its readers may have changed. The prompt is sent at most once a day unless asked for, beside the public fallback where an Admin allows it.
+
+**Capture.** Slack's message shortcut opens one dialog: the text, editable; the proposed Anchors, each removable, with a search limited to the asker's view and the channel's row; and the warning about an unbound or external author. Saving needs an Anchor, and an edit that names other code has its Anchors proposed again first. The result is ephemeral: the Memory is held, with a link to accept it and an undo that works until then. The web panel's capture is a card with the same fields, filled from the question or from selected answer text; selected text is marked "from an Ask answer", the card says the Member becomes its author, and the citations of the selected sentences are its proposed Anchors.
+
+**Feedback.** Only the asker's Helpful or Not helpful counts. Whether to share the answer for evaluation is asked in a dialog that only they see.
+
 ### Platforms
 
 - **Slack.** Yggdrasil ships an app manifest. An Admin creates the app in their workspace or Enterprise org and enters its tokens in the admin console with step-up. Ask connects over Socket Mode, so the deployment needs no public URL. The scopes are the research note's minimal set plus `channels:read` and `groups:read` for member listing. Slackbot's own MCP client is not supported: it would compose answers on Slack's side, outside every rule above except the server ceiling, and would need Yggdrasil's MCP endpoint on the internet.
@@ -166,6 +190,6 @@ An Ask eval runs on the Shard profile's 36-repo corpus, shared with the agent-ef
 - Ask needs its own eval corpus and gold set, maintained with the agent-efficiency evals.
 - Waddle support depends on work in Waddle's repository.
 - **Accepted residual risks:** a compromised Ask host reads what its bound Members could, within surface ceilings and the egress set, and can suppress chat copies of notices, report them sent, and use the revoke-only links they carry (ADR 0015); a person can type short confidential text into a question that goes to an external provider, which no span check can catch; a shared chat account that is neither marked by the platform nor declared by an Admin gives everyone using it the binder's view; and an asker who shares a transcript for evaluation discloses whatever they pasted into it.
-- How notices reach people is [ADR 0015](0015-notice-inbox-and-channel-copies.md). How a cited answer looks on each platform is not decided here; it stays on the map as chat answer presentation.
+- How notices reach people is [ADR 0015](0015-notice-inbox-and-channel-copies.md). How a cited answer looks is decided under *Presentation*; Waddle's rendering follows it when its adapter can be built.
 - Every authority record this ADR adds must be revision-ordered and serialised against the acts that change it, as ADR 0009 requires of its own; the implementation RFC owns those orderings, the exact platform scopes and the cache invalidation, and its tests must cover them.
 - RFC 0001 does not yet describe Ask. It is added in the map's RFC consolidation step; until then this ADR wins.
