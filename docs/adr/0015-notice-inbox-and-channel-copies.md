@@ -19,7 +19,7 @@ Three ideas run through the rules:
 - The web GUI's notices page is where notices are read. Each row is rendered, and each count computed, for the reader's current effective view and role, without any Break-glass Session. A Proposal's row also needs the right to decide it now, and a stale Memory's the right to affirm it.
 - A row the reader may not see now is left out of the list, the unread count and every banner, and returns, still unread, if they may see it again. Row ids are random UUIDs. A link is one lookup scoped to the reader, so a row they may not see, a purged row, someone else's row and a row that never existed return the same status, headers and fixed text: "This notice is not available."
 - ADR 0008's Admin-tier notices are the one exception: Admins are not filtered by view for them. Each names the repo, in the inbox only and while its reader is an Admin, and carries nothing else.
-- **Opening is not acknowledging.** Rendering, listing and fetching a row change nothing. A row is marked read by its own validated POST (ADR 0014): sent when an optional or operational row is opened, and by an explicit control on a locked one.
+- **Opening is not acknowledging.** Rendering, listing and fetching a row change nothing. A row is marked read by its own validated POST (ADR 0014): sent when an optional or operational row is opened, and by an explicit control on a locked one. A pinned row (Delivery, below) is acknowledged only by a step-up.
 - Service Agents, Ask's on-behalf-of token included, receive no notices. A notice about a Personal Agent goes to its principal.
 
 ### What a copy may say
@@ -70,7 +70,7 @@ Three ideas run through the rules:
 - Before every attempt the dispatcher checks that the restore gate is open and the deployment generation current on that database connection, and that the recipient still qualifies: their role, and their view for each row. The count covers only rows that still qualify, and a copy left with none is suppressed.
 - A locked notice's copy is sent only after its log entry is durable (Restore, below).
 - A rejected recipient or a removed chat account marks that endpoint unhealthy, and the account page shows it. Only what the relay or platform answers at handover counts: Yggdrasil receives no mail, so a bounce that arrives later is seen by the relay's operator alone.
-- A security or Admin-locked notice is **pinned** when its recipient has no channel, or when no copy has been accepted within 15 minutes: a banner on every page of the web GUI, and one line on the standard error of a human CLI session ("you have an unread security notice", with a link), until the notice is acknowledged. An operational condition tells Admins which Member no channel reaches; it names the Member and never the notice. A deployment with no channel configured raises one condition for itself, not one per Member.
+- A security or Admin-locked notice is **pinned** when its recipient has no channel, or when no copy has been accepted within 15 minutes: a banner on every page of the web GUI, and one line on the standard error of a human CLI session ("you have an unread security notice", with a link), until the notice is acknowledged with a step-up on the ceremony origin: a passkey touch, or an Admin's hardware key. One step-up acknowledges the pinned notices its page lists, and no others. A copy accepted later does not unpin a notice, and a session alone cannot, because the session may be what the notice warns about. An operational condition tells Admins which Member no channel reaches; it names the Member and never the notice. A deployment with no channel configured raises one condition for itself, not one per Member.
 - `sent` means the relay or platform accepted the copy. It is not proof that anyone read it, and for chat it is the Ask host's report.
 
 ### Revoke-only links
@@ -123,12 +123,14 @@ Three ideas run through the rules:
 - **A restore that suppresses every pending copy.** Acts survive a restore through replay, so their notices must too.
 - **A login and a passkey touch to revoke from a copy.** A victim without their passkey at hand could not act while the attacker held the token. Revoking only narrows.
 - **The relay in Postgres, behind an Admin step-up.** A restore would bring back a retired relay and send it every unsent copy, revoke links included.
+- **An ordinary button to clear a pinned notice.** A hijacked session could silence the only signal left about itself.
 - **Keeping rows forever, or one period for all.** The first is an unbounded store of who did what. The second drops a Break-glass notice someone on leave never saw.
 
 ## Consequences
 
 - ADR 0008, 0009, 0010 and 0013's promises now share one path, and ADR 0014 gains a notices page.
 - The server gains tables for notices, copies, preferences, conditions, delivery addresses and revoke links, a dispatcher, an SMTP client and a purge job, and the ceremony origin gains its first page that works without a login.
+- In a deployment with no channel every security notice is pinned and costs a touch, and a Member who lost their passkeys keeps the banner until recovery.
 - A copy is not enough to triage from: a reader must log in to learn what a notice is about.
 - The egress benchmark must cover the relay, and tests must show that: no copy of any kind contains repo-derived text; a locked kind ignores preferences and never leaves through a Verb; two identical changes, one with hidden impact and one without, look the same to their caller in every channel; the four unavailable cases answer alike; opening a revoke link or a notice changes nothing; Ask's token cannot call the Verb; failure on every channel pins the notice; and replay rebuilds each locked kind once, without reviving what was purged.
 - Where this lands is part of milestone resequencing. Security notices are needed as soon as ADR 0009's ceremonies ship, and widening notices as soon as ADR 0008's do.
