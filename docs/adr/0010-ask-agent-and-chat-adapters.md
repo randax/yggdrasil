@@ -15,7 +15,7 @@ Three ideas run through the rules:
 ### Where Ask runs
 
 - Ask is a role of the `yg` binary, `yg serve --role=ask`. It calls the Index Server only through its public MCP and HTTP API, with its own Service Agent token, even when every role runs in one process. There is no in-process shortcut to Shards or the control plane.
-- The Ask role hosts the Slack adapter, the inbound API the Waddle extension calls, and the web Ask box's backend. It refuses to start until an LLM provider is configured (below).
+- The Ask role hosts the Slack adapter, the inbound API the Waddle extension calls, and the web Ask box's backend. Until an LLM provider is configured (below) it starts only in a notices-only mode: it delivers notices ([ADR 0015](0015-notice-inbox-and-channel-copies.md)) and answers nothing.
 
 ### On whose behalf
 
@@ -50,7 +50,7 @@ Three ideas run through the rules:
 
 ### What Ask may call
 
-- Read Verbs (`node`, `neighbors`, `search`, `history`, and each read Verb as it lands, such as `map`, `callers`, `impact` and `owners`) and `recall`, all on behalf of the asker.
+- Read Verbs (`node`, `neighbors`, `search`, `history`, and each read Verb as it lands, such as `map`, `callers`, `impact` and `owners`, but never `notices`, ADR 0015) and `recall`, all on behalf of the asker.
 - `remember` only from a capture, after the human confirms its Anchors; `retract` only as the undo on a capture that same human just made.
 - Never `promote`, accepting a proposal, affirming, a chain retract or any admin route. The server already refuses step-up acts over MCP.
 - Each answer has a budget of tool calls and tokens (for example 12 calls), so one question cannot fan out without bound.
@@ -101,7 +101,7 @@ Retrieved code, comments, documents, Memory bodies and the chat question are all
   - `AudienceFacts`: the readers of the conversation, as below;
   - `Reply`: threaded, private or in-channel, with the cited answer;
   - `CaptureRequest`: message reference, text and permalink;
-  - `Notice`: to a conversation or to a Member, holding only what [ADR 0015](0015-notice-inbox-and-channel-copies.md) lets a copy say. An adapter may run for notices alone, with no LLM provider configured.
+  - `Notice`: to a conversation or to a Member, holding only what [ADR 0015](0015-notice-inbox-and-channel-copies.md) lets a copy say.
 - Each adapter owns its transport and renders `Reply` itself: Slack inside the Ask role over Socket Mode, Waddle through an authenticated inbound API its extension calls, and the web Ask box as a direct surface whose ceiling is the asker's own view. The ceiling, capture, citation and injection rules live once, above the contract.
 
 ### Who can read a conversation
@@ -165,7 +165,7 @@ An Ask eval runs on the Shard profile's 36-repo corpus, shared with the agent-ef
 - Each answer pays for a citation check and a ceiling recomputation, and channel answers pay for member listing; caches keep these off the common path.
 - Ask needs its own eval corpus and gold set, maintained with the agent-efficiency evals.
 - Waddle support depends on work in Waddle's repository.
-- **Accepted residual risks:** a compromised Ask host reads what its bound Members could, within surface ceilings and the egress set; a person can type short confidential text into a question that goes to an external provider, which no span check can catch; a shared chat account that is neither marked by the platform nor declared by an Admin gives everyone using it the binder's view; and an asker who shares a transcript for evaluation discloses whatever they pasted into it.
+- **Accepted residual risks:** a compromised Ask host reads what its bound Members could, within surface ceilings and the egress set, and can suppress chat copies of notices, report them sent, and use the revoke-only links they carry (ADR 0015); a person can type short confidential text into a question that goes to an external provider, which no span check can catch; a shared chat account that is neither marked by the platform nor declared by an Admin gives everyone using it the binder's view; and an asker who shares a transcript for evaluation discloses whatever they pasted into it.
 - How notices reach people is [ADR 0015](0015-notice-inbox-and-channel-copies.md). How a cited answer looks on each platform is not decided here; it stays on the map as chat answer presentation.
 - Every authority record this ADR adds must be revision-ordered and serialised against the acts that change it, as ADR 0009 requires of its own; the implementation RFC owns those orderings, the exact platform scopes and the cache invalidation, and its tests must cover them.
 - RFC 0001 does not yet describe Ask. It is added in the map's RFC consolidation step; until then this ADR wins.

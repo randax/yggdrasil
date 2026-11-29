@@ -67,7 +67,7 @@ Yggdrasil is a self-hosted **Index Server** that syncs git repositories from **F
   - Writes a secret scanner flags are rejected; per-Member quotas apply.
   - Retraction suppresses a Memory everywhere, and Admin erasure deletes its body. Both go to an append-only object-storage log (object-locked where the store supports it) that is excluded from restores and replayed before reads resume.
   - Memories live in the control plane and are covered by its backups. They are the only graph knowledge that cannot be rebuilt from git and the Forges.
-- G18. Notices reach people: every notice is kept in an inbox in the web GUI, with copies by Slack direct message and by email through the Admin's own SMTP relay. A copy never carries anything derived from a repo. Security, widening and Admin alerts cannot be turned off, and survive a restore (ADR 0015).
+- G18. Notices reach people: every notice is kept in an inbox in the web GUI, with copies by Slack direct message and by email through the Admin's own SMTP relay. A copy never carries anything derived from a repo. Copies of security, widening and locked Admin notices cannot be turned off, and those notices survive a restore (ADR 0015).
 
 ## Non-goals (v1)
 

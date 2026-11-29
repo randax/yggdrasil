@@ -123,7 +123,7 @@ A proven link between a person's chat account (Slack or Waddle) and their Member
 _Avoid_: Chat identity, account mapping
 
 **Notice**:
-A record that tells one Member about something they should know: hidden impact on code they own, an act that widened who can see a repository, a change to their own credentials, work waiting for them. It is kept in the Inbox and never depends on a message being accepted elsewhere. Some Notices cannot be turned off.
+A record that tells one Member about something they should know: hidden impact on code they own, an act that widened who can see a repository, a change to their own credentials, work waiting for them. It is kept in the Inbox and never depends on a message being accepted elsewhere. For some kinds a Member may turn off the Channel Copies, never the Notice.
 _Avoid_: Notification, message, alert (as a separate thing: an alert is a Notice)
 
 **Inbox**:
