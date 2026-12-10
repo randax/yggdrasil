@@ -4,9 +4,18 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 
+use super::GraphEdge;
 use super::edges::{EdgeMemo, RawEdge};
-use super::{GraphEdge, NeighborsOptions};
 use crate::{MAX_NEIGHBORS_EDGES_PER_PAGE, VerbId};
+
+/// One page's joining edges.
+pub(super) struct PageEdges {
+    pub(super) edges: Vec<GraphEdge>,
+    /// Whether a per-node or per-page cap was hit while assembling them.
+    /// Conservative: a per-node cap may only have dropped edges that would
+    /// not have joined this page.
+    pub(super) truncated: bool,
+}
 
 /// Every kind-filtered edge joining a page node to anything earlier in the
 /// traversal (origin, earlier pages, or earlier in this page), regardless
@@ -16,20 +25,17 @@ use crate::{MAX_NEIGHBORS_EDGES_PER_PAGE, VerbId};
 /// lie about connectivity. A self-loop's "other end" is the node itself,
 /// earlier than nothing: it belongs to its own node's page (the origin's to
 /// the first page, via `origin_on_page`).
-///
-/// Returns the edges and whether a per-node or per-page cap omitted any.
 pub(super) fn page_edges(
     conn: &rusqlite::Connection,
     id: &VerbId,
-    options: &NeighborsOptions,
+    edge_kinds: Option<&[String]>,
     memo: &mut EdgeMemo,
     rank: &HashMap<String, usize>,
     page: &[(u32, String, String)],
     origin_on_page: Option<&str>,
-) -> anyhow::Result<(Vec<GraphEdge>, bool)> {
+) -> anyhow::Result<PageEdges> {
     let mut truncated = false;
     let mut edges = Vec::new();
-    let mut page_edges_truncated = false;
     let mut push_edge = |edge: &RawEdge| -> anyhow::Result<bool> {
         if edges.len() == MAX_NEIGHBORS_EDGES_PER_PAGE {
             return Ok(false);
@@ -53,20 +59,18 @@ pub(super) fn page_edges(
         Ok(true)
     };
     if let Some(local) = origin_on_page {
-        let (incident, node_truncated) =
-            memo.edges_of(conn, local, options.edge_kinds.as_deref())?;
+        let (incident, node_truncated) = memo.edges_of(conn, local, edge_kinds)?;
         truncated |= node_truncated;
         for edge in incident {
             if edge.src == edge.dst && !push_edge(edge)? {
-                page_edges_truncated = true;
+                truncated = true;
                 break;
             }
         }
     }
     'page_nodes: for (_, _, local) in page {
         let my_rank = rank[local];
-        let (incident, node_truncated) =
-            memo.edges_of(conn, local, options.edge_kinds.as_deref())?;
+        let (incident, node_truncated) = memo.edges_of(conn, local, edge_kinds)?;
         truncated |= node_truncated;
         for edge in incident {
             let qualifies = edge.src == edge.dst
@@ -74,10 +78,10 @@ pub(super) fn page_edges(
                     .get(edge.other_end(local))
                     .is_some_and(|&far_rank| far_rank < my_rank);
             if qualifies && !push_edge(edge)? {
-                page_edges_truncated = true;
+                truncated = true;
                 break 'page_nodes;
             }
         }
     }
-    Ok((edges, truncated || page_edges_truncated))
+    Ok(PageEdges { edges, truncated })
 }

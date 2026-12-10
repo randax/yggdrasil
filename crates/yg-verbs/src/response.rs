@@ -1,4 +1,4 @@
-//! Node views and node kinds shared by every Verb response.
+//! Node views and node kinds that several Verb responses share.
 
 use serde::{Deserialize, Serialize};
 

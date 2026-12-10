@@ -14,8 +14,8 @@ use crate::{NodeView, ResponseNodeKind, VerbId};
 
 use edges::EdgeMemo;
 pub use options::{Direction, NeighborsOptions};
-use page_edges::page_edges;
-use traversal::{discover, window_start};
+use page_edges::{PageEdges, page_edges};
+use traversal::discover;
 
 /// An edge as Verb responses carry it: endpoints in external form, plus
 /// how the edge was derived and how sure the deriving pass was.
@@ -94,7 +94,7 @@ pub fn neighbors(
     let mut memo = EdgeMemo::default();
     let discovery = discover(conn, id, local, options, &mut memo)?;
     let order = &discovery.order;
-    let start = window_start(order, options.after.as_ref());
+    let start = discovery.start;
     let page = &order[start.min(order.len())..(start + options.limit).min(order.len())];
     let next = if start + options.limit < order.len() {
         page.last()
@@ -103,26 +103,28 @@ pub fn neighbors(
         None
     };
 
-    let mut truncated = discovery.truncated;
-    let mut edges = Vec::new();
     // Once discovery exhausts its aggregate budget, do not let edge assembly
     // recreate the same unbounded scan through uncached page nodes. The page's
     // discovered nodes remain deterministic; its truncation marker discloses
     // that their induced edges were conservatively omitted.
-    if !discovery.budget_exhausted {
-        let origin_on_page = (start == 0).then_some(local.as_str());
-        let (page_edges, edges_truncated) = page_edges(
+    let joining = if discovery.budget_exhausted {
+        PageEdges {
+            edges: vec![],
+            truncated: false,
+        }
+    } else {
+        page_edges(
             conn,
             id,
-            options,
+            options.edge_kinds.as_deref(),
             &mut memo,
             &discovery.rank,
             page,
-            origin_on_page,
-        )?;
-        edges = page_edges;
-        truncated |= edges_truncated;
-    }
+            (start == 0).then_some(local.as_str()),
+        )?
+    };
+    let truncated = discovery.truncated || joining.truncated;
+    let edges = joining.edges;
 
     let nodes = node_views(conn, page)?;
     Ok(Some(NeighborsPage {

@@ -18,6 +18,8 @@ pub(super) struct Discovery {
     pub(super) truncated: bool,
     /// Whether discovery stopped at [`MAX_TRAVERSAL_EDGES`].
     pub(super) budget_exhausted: bool,
+    /// Where the requested page starts in `order`.
+    pub(super) start: usize,
 }
 
 /// Breadth-first over the filtered edges from `local`, recomputed per page:
@@ -87,11 +89,13 @@ pub(super) fn discover(
             break;
         }
     }
+    let start = window_start(&order, options.after.as_ref());
     Ok(Discovery {
         order,
         rank,
         truncated,
         budget_exhausted: traversal_budget_exhausted,
+        start,
     })
 }
 
@@ -99,10 +103,7 @@ pub(super) fn discover(
 /// A position that isn't in the traversal (a cursor replayed with different
 /// filters, say) degrades gracefully: the search's insertion point resumes
 /// at the next position in order.
-pub(super) fn window_start(
-    order: &[(u32, String, String)],
-    after: Option<&(u32, String)>,
-) -> usize {
+fn window_start(order: &[(u32, String, String)], after: Option<&(u32, String)>) -> usize {
     match after {
         Some((depth, external)) => order
             .binary_search_by(|(d, ext, _)| (d, ext.as_str()).cmp(&(depth, external.as_str())))
