@@ -36,6 +36,12 @@ fn untruncated_neighbors_keep_the_legacy_wire_bytes() {
         serde_json::to_string(&response).unwrap(),
         r#"{"nodes":[],"edges":[],"next_cursor":null,"truncated":true}"#
     );
+
+    response.traversal_budget_exhausted = true;
+    assert_eq!(
+        serde_json::to_string(&response).unwrap(),
+        r#"{"nodes":[],"edges":[],"next_cursor":null,"truncated":true,"traversal_budget_exhausted":true}"#
+    );
 }
 
 #[test]

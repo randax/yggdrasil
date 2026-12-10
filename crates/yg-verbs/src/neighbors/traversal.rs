@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::NeighborsOptions;
-use super::edges::{EdgeMemo, follows};
+use super::edges::EdgeMemo;
 use crate::{MAX_TRAVERSAL_EDGES, VerbId};
 
 /// The nodes one traversal reached, as far as the requested page needs.
@@ -11,9 +11,8 @@ pub(super) struct Discovery {
     /// Reached nodes in `(depth, external id)` order, origin excluded:
     /// `(depth, external, local)`.
     pub(super) order: Vec<(u32, String, String)>,
-    /// Each reached node's position in traversal order, by local id; the
-    /// origin holds 0.
-    pub(super) rank: HashMap<String, usize>,
+    /// How the traversal reached each node, by local id.
+    pub(super) reached: HashMap<String, Reached>,
     /// Whether a per-node cap or the traversal budget omitted edges.
     pub(super) truncated: bool,
     /// Whether discovery stopped at [`MAX_TRAVERSAL_EDGES`].
@@ -22,14 +21,23 @@ pub(super) struct Discovery {
     pub(super) start: usize,
 }
 
+/// How the traversal reached one node.
+pub(super) struct Reached {
+    /// The node's position in traversal order; the origin holds 0.
+    pub(super) rank: usize,
+    /// The first edge discovery crossed to reach it (`None` for the
+    /// origin): it joins the node to an earlier one, so the node is never
+    /// returned without an edge, even when its own incident list is capped.
+    pub(super) via: Option<i64>,
+}
+
 /// Breadth-first over the filtered edges from `local`, recomputed per page:
 /// the Shard is immutable, so the traversal is deterministic and a page is
 /// just a window into it. Each node's incident edges are queried at most
-/// once per request (the memo also serves the page-edge phase); levels past
+/// once per request (the memo also serves page assembly); levels past
 /// the page's window are never expanded — deeper nodes can only sort after
 /// it.
 pub(super) fn discover(
-    conn: &rusqlite::Connection,
     id: &VerbId,
     local: &str,
     options: &NeighborsOptions,
@@ -37,28 +45,27 @@ pub(super) fn discover(
 ) -> anyhow::Result<Discovery> {
     let mut truncated = false;
     let mut order: Vec<(u32, String, String)> = Vec::new(); // (depth, external, local)
-    let mut rank: HashMap<String, usize> = HashMap::from([(local.to_string(), 0)]);
+    let mut reached = HashMap::from([(local.to_string(), Reached { rank: 0, via: None })]);
     let mut frontier: Vec<String> = vec![local.to_string()];
     let mut edges_examined = 0;
     let mut traversal_budget_exhausted = false;
     for depth in 1..=options.depth {
         let mut discovered: Vec<(String, String)> = Vec::new(); // (external, local)
         for near in &frontier {
-            let (incident, node_truncated) =
-                memo.edges_of(conn, near, options.edge_kinds.as_deref())?;
-            truncated |= node_truncated;
-            for edge in incident {
+            let incident = memo.edges_of(near, options.direction)?;
+            truncated |= incident.truncated;
+            for edge in incident.edges {
                 if edges_examined == MAX_TRAVERSAL_EDGES {
                     traversal_budget_exhausted = true;
                     break;
                 }
                 edges_examined += 1;
-                if !follows(edge, near, options.direction) {
-                    continue;
-                }
                 let far = edge.other_end(near);
-                if !rank.contains_key(far) {
-                    rank.insert(far.to_string(), usize::MAX); // placed below
+                if !reached.contains_key(far) {
+                    let via = Some(edge.rowid);
+                    // Placeholder rank, set below once the level is sorted.
+                    let rank = usize::MAX;
+                    reached.insert(far.to_string(), Reached { rank, via });
                     discovered.push((id.qualify(far), far.to_string()));
                 }
             }
@@ -71,7 +78,7 @@ pub(super) fn discover(
         discovered.sort_unstable();
         for (external, far) in &discovered {
             let position = order.len() + 1; // origin holds 0
-            *rank.get_mut(far).expect("just inserted") = position;
+            reached.get_mut(far).expect("just inserted").rank = position;
             order.push((depth, external.clone(), far.clone()));
         }
         frontier = discovered.into_iter().map(|(_, local)| local).collect();
@@ -92,7 +99,7 @@ pub(super) fn discover(
     let start = window_start(&order, options.after.as_ref());
     Ok(Discovery {
         order,
-        rank,
+        reached,
         truncated,
         budget_exhausted: traversal_budget_exhausted,
         start,
