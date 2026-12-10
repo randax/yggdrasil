@@ -145,7 +145,7 @@ pub async fn probe_object_store(store: &dyn ObjectStore) -> anyhow::Result<()> {
 /// describe the artifact actually in storage, not whatever a fresh run
 /// of the pass would produce.
 ///
-/// Syntactic-pass only, like [`crate::write_shard`]: M1's precise pass brings
+/// Syntactic-pass only, like [`write_shard`]: M1's precise pass brings
 /// its own entry points rather than a pass parameter guessed at now.
 pub async fn published_shard(
     store: &dyn ObjectStore,
