@@ -5,6 +5,7 @@ use yg_shard::graph_schema::{
     EDGE_CONFIDENCE, EDGE_DST, EDGE_KIND, EDGE_LOCATION, EDGE_PROVENANCE, EDGE_SRC, EDGES,
 };
 
+use super::Direction;
 use crate::MAX_NEIGHBORS_EDGES_PER_NODE;
 
 /// Per-request cache of [`incident_edges`] results: discovery and the
@@ -34,9 +35,18 @@ impl EdgeMemo {
     }
 }
 
+/// Whether the traversal may cross `edge` outward from `near`.
+pub(super) fn follows(edge: &RawEdge, near: &str, direction: Direction) -> bool {
+    match direction {
+        Direction::Out => edge.src == near,
+        Direction::In => edge.dst == near,
+        Direction::Both => true, // incident means one endpoint is `near`
+    }
+}
+
 /// A node's edges in either direction that pass the kind filter, in
 /// stored (Shard-internal) form, deterministically ordered. Direction
-/// filtering happens in [`follows`](super::follows), against whichever endpoint the
+/// filtering happens in [`follows`], against whichever endpoint the
 /// caller is standing on.
 fn incident_edges(
     conn: &rusqlite::Connection,

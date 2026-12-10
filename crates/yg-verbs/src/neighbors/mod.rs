@@ -1,18 +1,21 @@
-//! The neighbors Verb, including traversal and page assembly.
+//! The neighbors Verb: one page of a node's subgraph, from discovery to
+//! hydrated nodes and joining edges.
 
 mod edges;
 mod options;
+mod page_edges;
+mod traversal;
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use yg_shard::graph_schema::{NODE_ID, NODE_KIND, NODE_NAME, NODE_PATH, NODES};
 
-use crate::{
-    MAX_NEIGHBORS_EDGES_PER_PAGE, MAX_TRAVERSAL_EDGES, NodeView, ResponseNodeKind, VerbId,
-};
+use crate::{NodeView, ResponseNodeKind, VerbId};
 
-use edges::{EdgeMemo, RawEdge};
+use edges::EdgeMemo;
 pub use options::{Direction, NeighborsOptions};
+use page_edges::page_edges;
+use traversal::{discover, window_start};
 
 /// An edge as Verb responses carry it: endpoints in external form, plus
 /// how the edge was derived and how sure the deriving pass was.
@@ -88,81 +91,10 @@ pub fn neighbors(
         return Ok(None);
     }
 
-    // Breadth-first over the filtered edges, recomputed per page: the
-    // Shard is immutable, so the traversal is deterministic and a page
-    // is just a window into it. Each node's incident edges are queried
-    // at most once per request (the memo serves both discovery and the
-    // edge phase below); levels past the page's window are never
-    // expanded — deeper nodes can only sort after it.
     let mut memo = EdgeMemo::default();
-    let mut truncated = false;
-    let mut order: Vec<(u32, String, String)> = Vec::new(); // (depth, external, local)
-    let mut rank: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::from([(local.clone(), 0)]);
-    let mut frontier: Vec<String> = vec![local.clone()];
-    let mut edges_examined = 0;
-    let mut traversal_budget_exhausted = false;
-    // The window starts after the cursor position. A position that
-    // isn't in the traversal (a cursor replayed with different filters,
-    // say) degrades gracefully: the search's insertion point resumes at
-    // the next position in order.
-    let window_start = |order: &[(u32, String, String)]| match &options.after {
-        Some((depth, external)) => order
-            .binary_search_by(|(d, ext, _)| (d, ext.as_str()).cmp(&(depth, external.as_str())))
-            .map(|i| i + 1)
-            .unwrap_or_else(|i| i),
-        None => 0,
-    };
-    for depth in 1..=options.depth {
-        let mut discovered: Vec<(String, String)> = Vec::new(); // (external, local)
-        for near in &frontier {
-            let (incident, node_truncated) =
-                memo.edges_of(conn, near, options.edge_kinds.as_deref())?;
-            truncated |= node_truncated;
-            for edge in incident {
-                if edges_examined == MAX_TRAVERSAL_EDGES {
-                    traversal_budget_exhausted = true;
-                    break;
-                }
-                edges_examined += 1;
-                if !follows(edge, near, options.direction) {
-                    continue;
-                }
-                let far = edge.other_end(near);
-                if !rank.contains_key(far) {
-                    rank.insert(far.to_string(), usize::MAX); // placed below
-                    discovered.push((id.qualify(far), far.to_string()));
-                }
-            }
-            if traversal_budget_exhausted {
-                break;
-            }
-        }
-        // Sorted by *external* id — the order the cursor's binary search
-        // runs over; local-id order need not coincide for future kinds.
-        discovered.sort_unstable();
-        for (external, far) in &discovered {
-            let position = order.len() + 1; // origin holds 0
-            *rank.get_mut(far).expect("just inserted") = position;
-            order.push((depth, external.clone(), far.clone()));
-        }
-        frontier = discovered.into_iter().map(|(_, local)| local).collect();
-        if traversal_budget_exhausted {
-            truncated = true;
-            break;
-        }
-        if frontier.is_empty() {
-            break;
-        }
-        if order.len() > window_start(&order) + options.limit {
-            // The window is already full and overflowing: `next` below
-            // sees more-than-a-page either way, and deeper levels only
-            // append after the window.
-            break;
-        }
-    }
-
-    let start = window_start(&order);
+    let discovery = discover(conn, id, local, options, &mut memo)?;
+    let order = &discovery.order;
+    let start = window_start(order, options.after.as_ref());
     let page = &order[start.min(order.len())..(start + options.limit).min(order.len())];
     let next = if start + options.limit < order.len() {
         page.last()
@@ -171,73 +103,26 @@ pub fn neighbors(
         None
     };
 
-    // Page edges: every kind-filtered edge joining a page node to
-    // anything earlier in the traversal (origin, earlier pages, or
-    // earlier in this page), regardless of orientation — the direction
-    // filter constrains which edges the traversal *crosses*, not which
-    // edges of the reached subgraph are reported; an induced subgraph
-    // with its back-edges hidden would silently lie about connectivity.
-    // A self-loop's "other end" is the node itself, earlier than
-    // nothing: it belongs to its own node's page (the origin's to the
-    // first page, below).
+    let mut truncated = discovery.truncated;
     let mut edges = Vec::new();
-    let mut page_edges_truncated = false;
-    let mut push_edge = |edge: &RawEdge| -> anyhow::Result<bool> {
-        if edges.len() == MAX_NEIGHBORS_EDGES_PER_PAGE {
-            return Ok(false);
-        }
-        let src = VerbId::parse(&id.qualify(&edge.src))
-            .map_err(|error| anyhow::anyhow!("invalid stored edge source: {error}"))?;
-        let dst = VerbId::parse(&id.qualify(&edge.dst))
-            .map_err(|error| anyhow::anyhow!("invalid stored edge destination: {error}"))?;
-        let kind = yg_shard::EdgeKind::parse(&edge.kind)
-            .with_context(|| format!("the edge has unknown kind {:?}", edge.kind))?;
-        let provenance = yg_shard::Provenance::parse(&edge.provenance)
-            .with_context(|| format!("the edge has unknown provenance {:?}", edge.provenance))?;
-        edges.push(GraphEdge {
-            src,
-            dst,
-            kind,
-            provenance,
-            confidence: edge.confidence,
-            location: edge.location.clone(),
-        });
-        Ok(true)
-    };
     // Once discovery exhausts its aggregate budget, do not let edge assembly
     // recreate the same unbounded scan through uncached page nodes. The page's
     // discovered nodes remain deterministic; its truncation marker discloses
     // that their induced edges were conservatively omitted.
-    if !traversal_budget_exhausted {
-        if start == 0 {
-            let (incident, node_truncated) =
-                memo.edges_of(conn, local, options.edge_kinds.as_deref())?;
-            truncated |= node_truncated;
-            for edge in incident {
-                if edge.src == edge.dst && !push_edge(edge)? {
-                    page_edges_truncated = true;
-                    break;
-                }
-            }
-        }
-        'page_nodes: for (_, _, local) in page {
-            let my_rank = rank[local];
-            let (incident, node_truncated) =
-                memo.edges_of(conn, local, options.edge_kinds.as_deref())?;
-            truncated |= node_truncated;
-            for edge in incident {
-                let qualifies = edge.src == edge.dst
-                    || rank
-                        .get(edge.other_end(local))
-                        .is_some_and(|&far_rank| far_rank < my_rank);
-                if qualifies && !push_edge(edge)? {
-                    page_edges_truncated = true;
-                    break 'page_nodes;
-                }
-            }
-        }
+    if !discovery.budget_exhausted {
+        let origin_on_page = (start == 0).then_some(local.as_str());
+        let (page_edges, edges_truncated) = page_edges(
+            conn,
+            id,
+            options,
+            &mut memo,
+            &discovery.rank,
+            page,
+            origin_on_page,
+        )?;
+        edges = page_edges;
+        truncated |= edges_truncated;
     }
-    truncated |= page_edges_truncated;
 
     let nodes = node_views(conn, page)?;
     Ok(Some(NeighborsPage {
@@ -246,15 +131,6 @@ pub fn neighbors(
         truncated,
         next,
     }))
-}
-
-/// Whether the traversal may cross `edge` outward from `near`.
-fn follows(edge: &RawEdge, near: &str, direction: Direction) -> bool {
-    match direction {
-        Direction::Out => edge.src == near,
-        Direction::In => edge.dst == near,
-        Direction::Both => true, // incident means one endpoint is `near`
-    }
 }
 
 /// One page's nodes, hydrated in one batched query and returned in page
@@ -310,7 +186,10 @@ fn node_views(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EdgeKind, MAX_NEIGHBORS_EDGES_PER_NODE, MAX_NEIGHBORS_LIMIT};
+    use crate::{
+        EdgeKind, MAX_NEIGHBORS_EDGES_PER_NODE, MAX_NEIGHBORS_EDGES_PER_PAGE, MAX_NEIGHBORS_LIMIT,
+        MAX_TRAVERSAL_EDGES,
+    };
     use yg_shard::graph_schema::{
         EDGE_CONFIDENCE, EDGE_DST, EDGE_KIND, EDGE_LOCATION, EDGE_PROVENANCE, EDGE_SRC, EDGES,
         NODE_COMMITTED_AT,

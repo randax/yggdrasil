@@ -1,6 +1,4 @@
-//! Response node views and directional edge summaries shared by Verbs.
-
-use std::collections::BTreeMap;
+//! Node views and node kinds shared by every Verb response.
 
 use serde::{Deserialize, Serialize};
 
@@ -72,25 +70,4 @@ pub struct NodeView {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-}
-
-/// One edge kind's worth of a node's edges, with how those edges were
-/// derived: `{"kind": "DEFINES", "count": 2, "provenance": {"syntactic": 2}}`.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EdgeKindSummary {
-    pub kind: yg_shard::EdgeKind,
-    pub count: i64,
-    /// Edge count per provenance value (CONTEXT.md: how an edge was
-    /// derived).
-    pub provenance: BTreeMap<yg_shard::Provenance, i64>,
-}
-
-/// A node's edges grouped by direction then kind.
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EdgeSummary {
-    #[serde(rename = "in")]
-    pub inbound: Vec<EdgeKindSummary>,
-    pub out: Vec<EdgeKindSummary>,
 }

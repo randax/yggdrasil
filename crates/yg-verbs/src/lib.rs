@@ -53,8 +53,8 @@ pub use fuzzy::{
 };
 pub use metrics::Metrics;
 pub use search::{
-    RepoQualifier, SearchHit, SearchNodeName, SearchPath, SearchResponse, SearchSnippet,
-    SearchTarget, SearchTargetProvenance, SearchWireResponse, ShardRevision,
+    RepoQualifier, SEARCH_MODE_VALUES, SearchHit, SearchNodeName, SearchPath, SearchResponse,
+    SearchSnippet, SearchTarget, SearchTargetProvenance, SearchWireResponse, ShardRevision,
 };
 pub use yg_shard::{EdgeKind, Provenance};
 
@@ -64,10 +64,10 @@ pub use limits::{
     DEFAULT_HISTORY_LIMIT, DEFAULT_NEIGHBORS_DEPTH, DEFAULT_NEIGHBORS_LIMIT, DEFAULT_SEARCH_LIMIT,
     MAX_HISTORY_LIMIT, MAX_NEIGHBORS_DEPTH, MAX_NEIGHBORS_EDGES_PER_NODE,
     MAX_NEIGHBORS_EDGES_PER_PAGE, MAX_NEIGHBORS_LIMIT, MAX_SEARCH_LIMIT, MAX_TRAVERSAL_EDGES,
-    MIN_NEIGHBORS_DEPTH, MIN_PAGE_LIMIT, SEARCH_MODE_VALUES,
+    MIN_NEIGHBORS_DEPTH, MIN_PAGE_LIMIT,
 };
 pub use neighbors::{Direction, GraphEdge, NeighborsOptions, NeighborsPage, neighbors};
-pub use node::{NodeResponse, node};
+pub use node::{EdgeKindSummary, EdgeSummary, NodeResponse, node};
 pub use request::{HistoryRequest, NeighborsRequest, NodeRequest, SearchRequest, TraversalShape};
-pub use response::{EdgeKindSummary, EdgeSummary, NodeView, ResponseNodeKind};
+pub use response::{NodeView, ResponseNodeKind};
 pub use tools::{VERB_TOOLS, Verb, VerbTool, verb_tool};

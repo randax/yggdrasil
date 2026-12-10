@@ -16,4 +16,3 @@ pub const DEFAULT_SEARCH_LIMIT: usize = 20;
 pub const MAX_SEARCH_LIMIT: usize = 100;
 pub const DEFAULT_HISTORY_LIMIT: usize = 50;
 pub const MAX_HISTORY_LIMIT: usize = 1000;
-pub const SEARCH_MODE_VALUES: &[&str] = &["lexical", "semantic", "hybrid"];

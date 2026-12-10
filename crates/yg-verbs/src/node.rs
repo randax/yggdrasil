@@ -9,7 +9,28 @@ use yg_shard::graph_schema::{
     NODE_PATH, NODES,
 };
 
-use crate::{EdgeKindSummary, EdgeSummary, NodeView, ResponseNodeKind, VerbId};
+use crate::{NodeView, ResponseNodeKind, VerbId};
+
+/// One edge kind's worth of a node's edges, with how those edges were
+/// derived: `{"kind": "DEFINES", "count": 2, "provenance": {"syntactic": 2}}`.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeKindSummary {
+    pub kind: yg_shard::EdgeKind,
+    pub count: i64,
+    /// Edge count per provenance value (CONTEXT.md: how an edge was
+    /// derived).
+    pub provenance: BTreeMap<yg_shard::Provenance, i64>,
+}
+
+/// A node's edges grouped by direction then kind.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeSummary {
+    #[serde(rename = "in")]
+    pub inbound: Vec<EdgeKindSummary>,
+    pub out: Vec<EdgeKindSummary>,
+}
 
 /// The `node` Verb's answer: full node + edge summary (RFC 0001 §7).
 #[derive(Debug, Serialize, Deserialize)]
