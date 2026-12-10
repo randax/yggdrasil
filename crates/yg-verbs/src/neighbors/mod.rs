@@ -91,8 +91,8 @@ pub fn neighbors(
         return Ok(None);
     }
 
-    let mut memo = EdgeMemo::default();
-    let discovery = discover(conn, id, local, options, &mut memo)?;
+    let mut memo = EdgeMemo::new(conn, options.edge_kinds.as_deref());
+    let discovery = discover(id, local, options, &mut memo)?;
     let order = &discovery.order;
     let start = discovery.start;
     let page = &order[start.min(order.len())..(start + options.limit).min(order.len())];
@@ -114,13 +114,12 @@ pub fn neighbors(
         }
     } else {
         page_edges(
-            conn,
             id,
-            options.edge_kinds.as_deref(),
             &mut memo,
             &discovery.rank,
             page,
             (start == 0).then_some(local.as_str()),
+            options.direction,
         )?
     };
     let truncated = discovery.truncated || joining.truncated;
@@ -278,6 +277,125 @@ mod tests {
 
     fn hub_id() -> VerbId {
         VerbId::parse("file:github.com/acme/widgets:hub.rs").unwrap()
+    }
+
+    fn insert_symbol(conn: &rusqlite::Connection, local: &str) {
+        conn.execute(
+            &format!(
+                "INSERT INTO {NODES} ({NODE_ID}, {NODE_KIND}, {NODE_NAME}, {NODE_PATH}, \
+                 {NODE_COMMITTED_AT}) VALUES (?1, 'Symbol', ?1, 'hub.rs', NULL)"
+            ),
+            [local],
+        )
+        .unwrap();
+    }
+
+    fn insert_calls(conn: &rusqlite::Connection, src: &str, dst: &str) {
+        conn.execute(
+            &format!(
+                "INSERT INTO {EDGES} ({EDGE_SRC}, {EDGE_DST}, {EDGE_KIND}, {EDGE_PROVENANCE}, \
+                 {EDGE_CONFIDENCE}, {EDGE_LOCATION}) VALUES (?1, ?2, 'CALLS', \
+                 'syntactic', 1.0, NULL)"
+            ),
+            [src, dst],
+        )
+        .unwrap();
+    }
+
+    /// The hub (`file:hub.rs`) with `wide` edges on one side, stored first
+    /// so they own the lowest rowids, and 12 on the other.
+    fn lopsided_hub(wide: Direction) -> rusqlite::Connection {
+        let conn = graph_connection(1, false);
+        let link = |near: &str| match wide {
+            Direction::Out => insert_calls(&conn, "file:hub.rs", near),
+            _ => insert_calls(&conn, near, "file:hub.rs"),
+        };
+        for ordinal in 0..MAX_NEIGHBORS_EDGES_PER_NODE + 5 {
+            let wide_end = format!("sym:hub.rs#wide{ordinal:04}");
+            insert_symbol(&conn, &wide_end);
+            link(&wide_end);
+        }
+        for ordinal in 0..12 {
+            let narrow_end = format!("sym:hub.rs#narrow{ordinal:02}");
+            insert_symbol(&conn, &narrow_end);
+            match wide {
+                Direction::Out => insert_calls(&conn, &narrow_end, "file:hub.rs"),
+                _ => insert_calls(&conn, "file:hub.rs", &narrow_end),
+            }
+        }
+        conn
+    }
+
+    fn narrow_ids(page: &NeighborsPage) -> Vec<String> {
+        page.nodes.iter().map(|node| node.id.to_string()).collect()
+    }
+
+    #[test]
+    fn inbound_traversal_returns_every_caller_of_a_hub_with_capped_out_degree() {
+        let conn = lopsided_hub(Direction::Out);
+        let page = neighbors(
+            &conn,
+            &hub_id(),
+            &NeighborsOptions {
+                direction: Direction::In,
+                limit: MAX_NEIGHBORS_LIMIT,
+                ..NeighborsOptions::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let expected: Vec<String> = (0..12)
+            .map(|n| format!("sym:github.com/acme/widgets:hub.rs#narrow{n:02}"))
+            .collect();
+        assert_eq!(narrow_ids(&page), expected);
+        assert_eq!(page.edges.len(), 12);
+        assert!(page.edges.iter().all(|edge| edge.dst == hub_id()));
+        assert!(!page.truncated);
+    }
+
+    #[test]
+    fn outbound_traversal_returns_every_callee_of_a_hub_with_capped_in_degree() {
+        let conn = lopsided_hub(Direction::In);
+        let page = neighbors(
+            &conn,
+            &hub_id(),
+            &NeighborsOptions {
+                direction: Direction::Out,
+                limit: MAX_NEIGHBORS_LIMIT,
+                ..NeighborsOptions::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let expected: Vec<String> = (0..12)
+            .map(|n| format!("sym:github.com/acme/widgets:hub.rs#narrow{n:02}"))
+            .collect();
+        assert_eq!(narrow_ids(&page), expected);
+        assert_eq!(page.edges.len(), 12);
+        assert!(page.edges.iter().all(|edge| edge.src == hub_id()));
+        assert!(!page.truncated);
+    }
+
+    #[test]
+    fn both_directions_keep_the_narrow_side_of_a_lopsided_hub() {
+        let conn = lopsided_hub(Direction::Out);
+        let page = neighbors(
+            &conn,
+            &hub_id(),
+            &NeighborsOptions {
+                limit: MAX_NEIGHBORS_LIMIT,
+                ..NeighborsOptions::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        let ids = narrow_ids(&page);
+        let callers = ids.iter().filter(|id| id.contains("#narrow")).count();
+        assert_eq!(callers, 12, "every caller survives the out-side cap");
+        assert!(page.truncated, "the out side held more than the cap");
     }
 
     #[test]

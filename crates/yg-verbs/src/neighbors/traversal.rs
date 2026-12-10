@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::NeighborsOptions;
-use super::edges::{EdgeMemo, follows};
+use super::edges::EdgeMemo;
 use crate::{MAX_TRAVERSAL_EDGES, VerbId};
 
 /// The nodes one traversal reached, as far as the requested page needs.
@@ -29,7 +29,6 @@ pub(super) struct Discovery {
 /// the page's window are never expanded — deeper nodes can only sort after
 /// it.
 pub(super) fn discover(
-    conn: &rusqlite::Connection,
     id: &VerbId,
     local: &str,
     options: &NeighborsOptions,
@@ -44,18 +43,14 @@ pub(super) fn discover(
     for depth in 1..=options.depth {
         let mut discovered: Vec<(String, String)> = Vec::new(); // (external, local)
         for near in &frontier {
-            let (incident, node_truncated) =
-                memo.edges_of(conn, near, options.edge_kinds.as_deref())?;
-            truncated |= node_truncated;
-            for edge in incident {
+            let incident = memo.edges_of(near, options.direction)?;
+            truncated |= incident.truncated;
+            for edge in incident.edges {
                 if edges_examined == MAX_TRAVERSAL_EDGES {
                     traversal_budget_exhausted = true;
                     break;
                 }
                 edges_examined += 1;
-                if !follows(edge, near, options.direction) {
-                    continue;
-                }
                 let far = edge.other_end(near);
                 if !rank.contains_key(far) {
                     rank.insert(far.to_string(), usize::MAX); // placed below

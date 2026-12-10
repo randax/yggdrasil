@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 
-use super::GraphEdge;
 use super::edges::{EdgeMemo, RawEdge};
+use super::{Direction, GraphEdge};
 use crate::{MAX_NEIGHBORS_EDGES_PER_PAGE, VerbId};
 
 /// One page's joining edges.
@@ -24,15 +24,16 @@ pub(super) struct PageEdges {
 /// reported; an induced subgraph with its back-edges hidden would silently
 /// lie about connectivity. A self-loop's "other end" is the node itself,
 /// earlier than nothing: it belongs to its own node's page (the origin's to
-/// the first page, via `origin_on_page`).
+/// the first page, via `origin_on_page`). A self-loop sits on both of a
+/// node's sides, so the origin's are read from the traversal's `direction`
+/// alone: a hub's unrequested side is never loaded.
 pub(super) fn page_edges(
-    conn: &rusqlite::Connection,
     id: &VerbId,
-    edge_kinds: Option<&[String]>,
     memo: &mut EdgeMemo,
     rank: &HashMap<String, usize>,
     page: &[(u32, String, String)],
     origin_on_page: Option<&str>,
+    direction: Direction,
 ) -> anyhow::Result<PageEdges> {
     let mut truncated = false;
     let mut edges = Vec::new();
@@ -59,9 +60,9 @@ pub(super) fn page_edges(
         Ok(true)
     };
     if let Some(local) = origin_on_page {
-        let (incident, node_truncated) = memo.edges_of(conn, local, edge_kinds)?;
-        truncated |= node_truncated;
-        for edge in incident {
+        let incident = memo.edges_of(local, direction)?;
+        truncated |= incident.truncated;
+        for edge in incident.edges {
             if edge.src == edge.dst && !push_edge(edge)? {
                 truncated = true;
                 break;
@@ -70,9 +71,9 @@ pub(super) fn page_edges(
     }
     'page_nodes: for (_, _, local) in page {
         let my_rank = rank[local];
-        let (incident, node_truncated) = memo.edges_of(conn, local, edge_kinds)?;
-        truncated |= node_truncated;
-        for edge in incident {
+        let incident = memo.edges_of(local, Direction::Both)?;
+        truncated |= incident.truncated;
+        for edge in incident.edges {
             let qualifies = edge.src == edge.dst
                 || rank
                     .get(edge.other_end(local))
