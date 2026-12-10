@@ -3,7 +3,6 @@
 mod discovery;
 mod forges;
 mod jobs;
-mod leased_job;
 pub mod metrics;
 mod polling;
 mod repos;
@@ -19,8 +18,9 @@ pub use forges::{
     ConnectForgeOrg, ConnectForgeOrgOutcome, ForgeBudgetRequestTooLarge, ForgeBudgetTake, ForgeUrl,
     ForgeUrlParseError, StoredForgeKind, ValidatedConnectForgeOrg,
 };
-pub use jobs::{InFlightJobState, JobKind, LeaseToken, LeasedFetch, LeasedIndex, claim_due_sql};
-pub use leased_job::LeasedJob;
+pub use jobs::{
+    InFlightJobState, JobKind, LeaseToken, LeasedFetch, LeasedIndex, LeasedJob, claim_due_sql,
+};
 pub use metrics::{JobOutcome, JobTimer, Metrics};
 pub use polling::{
     DuePoll, InvalidPollHeadSha, PollEtag, PollHeadObservation, PollHeadSha, PollLastModified,

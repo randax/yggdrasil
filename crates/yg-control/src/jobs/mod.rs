@@ -2,6 +2,9 @@
 
 mod fetch;
 mod index;
+mod leased_job;
+
+pub use leased_job::LeasedJob;
 
 use anyhow::Context;
 
@@ -83,7 +86,7 @@ pub struct LeasedFetch {
     /// only apply while it still matches — a worker that outlived its
     /// lease (the job was re-claimed) has its result discarded.
     #[sqlx(try_from = "String")]
-    pub(super) lease_token: LeaseToken,
+    lease_token: LeaseToken,
     claim_latency_seconds: f64,
 }
 
@@ -133,7 +136,7 @@ pub struct LeasedIndex {
     pub fetch_depth: Option<i32>,
     /// Opaque fencing token; see [`LeasedFetch::lease_token`].
     #[sqlx(try_from = "String")]
-    pub(super) lease_token: LeaseToken,
+    lease_token: LeaseToken,
     claim_latency_seconds: f64,
 }
 
@@ -184,7 +187,7 @@ impl ControlPlane {
     /// the job. That fails safe — the job re-runs at lease expiry — and
     /// is accepted; distinguishing it would need a token that survives
     /// the round trip (a fence counter column).
-    pub(super) async fn renew_leased_job(
+    async fn renew_leased_job(
         &self,
         job_id: i64,
         lease_token: &LeaseToken,
@@ -232,7 +235,7 @@ impl ControlPlane {
         Ok(deleted)
     }
 
-    pub(super) async fn release_leased_job(
+    async fn release_leased_job(
         &self,
         job_id: i64,
         lease_token: &LeaseToken,
@@ -247,7 +250,7 @@ impl ControlPlane {
     /// attempt, capped at an hour), keeping the error for `yg admin
     /// status`. Lease-fenced like completion: `false` means the lease had
     /// lapsed and the failure was discarded.
-    pub(super) async fn fail_leased_job(
+    async fn fail_leased_job(
         &self,
         job_id: i64,
         lease_token: &LeaseToken,
@@ -346,7 +349,7 @@ pub(super) async fn enqueue_job_unless_in_flight(
 /// domain avoids any text→timestamptz parse-back, so a session formatting
 /// quirk can only fail closed (result discarded, job re-runs at lease
 /// expiry), never match a stale claim.
-pub(super) async fn settle_leased_job(
+async fn settle_leased_job(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     job_id: i64,
     lease_token: &LeaseToken,

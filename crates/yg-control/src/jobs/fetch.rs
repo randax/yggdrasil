@@ -1,4 +1,4 @@
-//! Fetch job claims and completion.
+//! Fetch job claims, completion, and on-demand requests.
 
 use super::{JobKind, LeasedFetch, claim_due_sql, enqueue_job_unless_in_flight, settle_leased_job};
 use crate::ControlPlane;
