@@ -152,6 +152,7 @@ fn side_edges(
 }
 
 /// An edge as the Shard stores it: repo-relative endpoint ids.
+#[derive(Clone)]
 pub(super) struct RawEdge {
     pub(super) rowid: i64,
     pub(super) src: String,
@@ -175,7 +176,7 @@ impl RawEdge {
 
     /// The response order of one node's edges; the rowid breaks ties
     /// between edges that differ only in fields not listed.
-    fn order_key(&self) -> (&str, &str, &str, Option<&str>, i64) {
+    pub(super) fn order_key(&self) -> (&str, &str, &str, Option<&str>, i64) {
         (
             &self.src,
             &self.dst,

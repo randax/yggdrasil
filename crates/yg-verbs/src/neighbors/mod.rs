@@ -14,7 +14,7 @@ use crate::{NodeView, ResponseNodeKind, VerbId};
 
 use edges::EdgeMemo;
 pub use options::{Direction, NeighborsOptions};
-use page_edges::{PageEdges, page_edges};
+use page_edges::page_edges;
 use traversal::discover;
 
 /// An edge as Verb responses carry it: endpoints in external form, plus
@@ -50,6 +50,10 @@ pub struct NeighborsPage {
     /// Whether this page is incomplete because a cap omitted edges or discovery-time nodes;
     /// callers must OR this flag across pages.
     pub truncated: bool,
+    /// Whether discovery stopped at [`crate::MAX_TRAVERSAL_EDGES`], so
+    /// nodes past the last one reached are missing. Set on every page
+    /// whose read reached the cut, the final page always included.
+    pub traversal_budget_exhausted: bool,
     #[serde(skip)]
     pub next: Option<(u32, String)>,
 }
@@ -73,6 +77,7 @@ pub fn neighbors(
         nodes: vec![],
         edges: vec![],
         truncated: false,
+        traversal_budget_exhausted: false,
         next: None,
     };
     let Some(local) = &id.local else {
@@ -95,32 +100,25 @@ pub fn neighbors(
     let discovery = discover(id, local, options, &mut memo)?;
     let order = &discovery.order;
     let start = discovery.start;
-    let page = &order[start.min(order.len())..(start + options.limit).min(order.len())];
-    let next = if start + options.limit < order.len() {
+    let window = &order[start.min(order.len())..(start + options.limit).min(order.len())];
+
+    // Edge assembly reads at most one capped incident list per window node,
+    // whether or not discovery ran out of budget: a node returned without
+    // the edges that join it is useless to the caller.
+    let joining = page_edges(
+        id,
+        &mut memo,
+        &discovery.reached,
+        window,
+        (start == 0).then_some(local.as_str()),
+        options.direction,
+    )?;
+    let page = &window[..joining.nodes];
+    let next = if start + page.len() < order.len() {
         page.last()
             .map(|(depth, external, _)| (*depth, external.clone()))
     } else {
         None
-    };
-
-    // Once discovery exhausts its aggregate budget, do not let edge assembly
-    // recreate the same unbounded scan through uncached page nodes. The page's
-    // discovered nodes remain deterministic; its truncation marker discloses
-    // that their induced edges were conservatively omitted.
-    let joining = if discovery.budget_exhausted {
-        PageEdges {
-            edges: vec![],
-            truncated: false,
-        }
-    } else {
-        page_edges(
-            id,
-            &mut memo,
-            &discovery.rank,
-            page,
-            (start == 0).then_some(local.as_str()),
-            options.direction,
-        )?
     };
     let truncated = discovery.truncated || joining.truncated;
     let edges = joining.edges;
@@ -130,6 +128,7 @@ pub fn neighbors(
         nodes,
         edges,
         truncated,
+        traversal_budget_exhausted: discovery.budget_exhausted,
         next,
     }))
 }
@@ -213,7 +212,9 @@ mod tests {
                  {EDGE_PROVENANCE} TEXT NOT NULL,
                  {EDGE_CONFIDENCE} REAL NOT NULL,
                  {EDGE_LOCATION} TEXT
-             );"
+             );
+             CREATE INDEX edges_src ON {EDGES} ({EDGE_SRC});
+             CREATE INDEX edges_dst ON {EDGES} ({EDGE_DST});"
         ))
         .unwrap();
         let tx = conn.transaction().unwrap();
@@ -330,6 +331,152 @@ mod tests {
         page.nodes.iter().map(|node| node.id.to_string()).collect()
     }
 
+    /// The hub (`file:hub.rs`) calls `mids` Symbols, each of which calls
+    /// `fanout` leaves of its own: a three-level tree whose second level
+    /// alone holds more edges than [`MAX_TRAVERSAL_EDGES`].
+    fn hub_tree(mids: usize, fanout: usize) -> rusqlite::Connection {
+        assert!(mids * (fanout + 1) > MAX_TRAVERSAL_EDGES);
+        let mut conn = graph_connection(1, false);
+        let tx = conn.transaction().unwrap();
+        for mid in 0..mids {
+            let mid_id = format!("sym:hub.rs#mid{mid:03}");
+            insert_symbol(&tx, &mid_id);
+            insert_calls(&tx, "file:hub.rs", &mid_id);
+            for leaf in 0..fanout {
+                let leaf_id = format!("sym:hub.rs#mid{mid:03}.leaf{leaf:03}");
+                insert_symbol(&tx, &leaf_id);
+                insert_calls(&tx, &mid_id, &leaf_id);
+            }
+        }
+        tx.commit().unwrap();
+        conn
+    }
+
+    /// Every page of one traversal, read by following each page's `next`.
+    fn drain(conn: &rusqlite::Connection, options: &NeighborsOptions) -> Vec<NeighborsPage> {
+        let mut pages = Vec::new();
+        let mut after = None;
+        loop {
+            let page = neighbors(
+                conn,
+                &hub_id(),
+                &NeighborsOptions {
+                    after,
+                    ..options.clone()
+                },
+            )
+            .unwrap()
+            .unwrap();
+            after = page.next.clone();
+            pages.push(page);
+            if after.is_none() {
+                return pages;
+            }
+        }
+    }
+
+    /// The concatenated pages of one traversal: node ids, then edges.
+    fn concatenated(pages: &[NeighborsPage]) -> (Vec<String>, Vec<String>) {
+        let nodes = pages.iter().flat_map(narrow_ids).collect();
+        let edges = pages
+            .iter()
+            .flat_map(|page| &page.edges)
+            .map(|edge| {
+                format!(
+                    "{} -{}-> {} @{:?}",
+                    edge.src,
+                    edge.kind.as_str(),
+                    edge.dst,
+                    edge.location
+                )
+            })
+            .collect();
+        (nodes, edges)
+    }
+
+    #[test]
+    fn a_node_whose_own_edges_are_capped_keeps_the_edge_that_reached_it() {
+        let conn = graph_connection(1, false);
+        let popular = "sym:hub.rs#popular";
+        insert_symbol(&conn, popular);
+        for fan in 0..=MAX_NEIGHBORS_EDGES_PER_NODE {
+            let fan_id = format!("sym:hub.rs#fan{fan:04}");
+            insert_symbol(&conn, &fan_id);
+            insert_calls(&conn, &fan_id, popular);
+        }
+        // Stored last, so the popular node's capped in-side drops it.
+        insert_calls(&conn, "file:hub.rs", popular);
+        let page = neighbors(
+            &conn,
+            &hub_id(),
+            &NeighborsOptions {
+                direction: Direction::Out,
+                ..NeighborsOptions::default()
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(
+            narrow_ids(&page),
+            ["sym:github.com/acme/widgets:hub.rs#popular"]
+        );
+        assert_eq!(page.edges.len(), 1);
+        assert_eq!(page.edges[0].src, hub_id());
+        assert!(page.truncated, "the popular node's in-side was capped");
+    }
+
+    #[test]
+    fn page_size_only_splits_one_stable_traversal() {
+        let complete = graph_connection(143, true);
+        let tree = hub_tree(120, 100);
+        for (conn, depth) in [(&complete, 1), (&tree, 3)] {
+            let read = |limit| {
+                concatenated(&drain(
+                    conn,
+                    &NeighborsOptions {
+                        depth,
+                        limit,
+                        ..NeighborsOptions::default()
+                    },
+                ))
+            };
+            let (small_nodes, small_edges) = read(100);
+            let (large_nodes, large_edges) = read(MAX_NEIGHBORS_LIMIT);
+            assert_eq!(small_nodes, large_nodes, "depth {depth}: nodes");
+            assert_eq!(small_edges, large_edges, "depth {depth}: edges");
+        }
+    }
+
+    #[test]
+    fn deep_hub_traversal_past_the_budget_returns_an_edge_for_every_node() {
+        let conn = hub_tree(120, 100);
+        let pages = drain(
+            &conn,
+            &NeighborsOptions {
+                depth: 3,
+                limit: MAX_NEIGHBORS_LIMIT,
+                ..NeighborsOptions::default()
+            },
+        );
+
+        assert!(pages.len() > 1, "the reached tree spans several pages");
+        for page in &pages {
+            for node in &page.nodes {
+                assert!(
+                    page.edges
+                        .iter()
+                        .any(|edge| edge.src == node.id || edge.dst == node.id),
+                    "{} is returned without an edge joining it",
+                    node.id
+                );
+            }
+        }
+        let last = pages.last().unwrap();
+        assert!(last.truncated);
+        assert!(last.traversal_budget_exhausted, "the cut is stated");
+    }
+
     #[test]
     fn inbound_traversal_returns_every_caller_of_a_hub_with_capped_out_degree() {
         let conn = lopsided_hub(Direction::Out);
@@ -352,6 +499,7 @@ mod tests {
         assert_eq!(page.edges.len(), 12);
         assert!(page.edges.iter().all(|edge| edge.dst == hub_id()));
         assert!(!page.truncated);
+        assert!(!page.traversal_budget_exhausted);
     }
 
     #[test]
@@ -451,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn neighbors_caps_aggregate_edges_examined_during_discovery() {
+    fn discovery_past_the_traversal_budget_still_joins_every_returned_node() {
         let node_count = 102;
         let degree = node_count - 1;
         let discovery_examinations = degree + degree * degree;
@@ -473,31 +621,35 @@ mod tests {
         .unwrap();
 
         assert_eq!(page.nodes.len(), degree);
-        assert!(page.edges.is_empty());
+        assert_eq!(
+            page.edges.len(),
+            returned_edges,
+            "the whole induced subgraph"
+        );
         assert_eq!(page.next, None);
         assert!(page.truncated);
     }
 
     #[test]
-    fn neighbors_caps_total_page_edges_below_every_node_degree_cap() {
+    fn a_page_ends_before_the_node_that_would_overflow_its_edge_cap() {
         let node_count = 143;
+        let induced_edges = node_count * (node_count - 1) / 2;
         assert!(node_count - 1 < MAX_NEIGHBORS_EDGES_PER_NODE);
-        assert!(node_count * (node_count - 1) / 2 > MAX_NEIGHBORS_EDGES_PER_PAGE);
+        assert!(induced_edges > MAX_NEIGHBORS_EDGES_PER_PAGE);
         let conn = graph_connection(node_count, true);
-        let page = neighbors(
-            &conn,
-            &hub_id(),
-            &NeighborsOptions {
-                limit: MAX_NEIGHBORS_LIMIT,
-                ..NeighborsOptions::default()
-            },
-        )
-        .unwrap()
-        .unwrap();
+        let options = NeighborsOptions {
+            limit: MAX_NEIGHBORS_LIMIT,
+            ..NeighborsOptions::default()
+        };
+        let first = neighbors(&conn, &hub_id(), &options).unwrap().unwrap();
 
-        assert_eq!(page.nodes.len(), node_count - 1);
-        assert_eq!(page.edges.len(), MAX_NEIGHBORS_EDGES_PER_PAGE);
-        assert!(page.truncated);
-        assert_eq!(page.next, None);
+        assert!(first.nodes.len() < node_count - 1);
+        assert!(first.edges.len() <= MAX_NEIGHBORS_EDGES_PER_PAGE);
+        assert!(!first.truncated, "ending a page early omits nothing");
+        assert!(first.next.is_some());
+        let pages = drain(&conn, &options);
+        let (nodes, edges) = concatenated(&pages);
+        assert_eq!(nodes.len(), node_count - 1);
+        assert_eq!(edges.len(), induced_edges);
     }
 }

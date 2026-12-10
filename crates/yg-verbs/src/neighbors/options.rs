@@ -52,7 +52,8 @@ pub struct NeighborsOptions {
     pub edge_kinds: Option<Vec<String>>,
     /// How many hops to traverse (RFC 0001 §7: ≤ 3).
     pub depth: u32,
-    /// Page size, in nodes.
+    /// Most nodes in one page; a page ends earlier rather than exceed
+    /// [`MAX_NEIGHBORS_EDGES_PER_PAGE`](crate::MAX_NEIGHBORS_EDGES_PER_PAGE).
     pub limit: usize,
     /// Resume after this `(depth, external id)` position, from the
     /// previous page's [`NeighborsPage::next`](super::NeighborsPage::next).

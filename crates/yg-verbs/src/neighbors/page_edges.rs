@@ -1,19 +1,23 @@
-//! Page-edge assembly: the edges that join one page to the traversal so far.
+//! Page assembly: which of the window's nodes one page holds, and the edges
+//! that join them to the traversal so far.
 
 use std::collections::HashMap;
 
 use anyhow::Context;
 
 use super::edges::{EdgeMemo, RawEdge};
+use super::traversal::Reached;
 use super::{Direction, GraphEdge};
 use crate::{MAX_NEIGHBORS_EDGES_PER_PAGE, VerbId};
 
-/// One page's joining edges.
+/// One page: a prefix of the window's nodes and their joining edges.
 pub(super) struct PageEdges {
     pub(super) edges: Vec<GraphEdge>,
-    /// Whether a per-node or per-page cap was hit while assembling them.
-    /// Conservative: a per-node cap may only have dropped edges that would
-    /// not have joined this page.
+    /// How many of the window's nodes the page holds.
+    pub(super) nodes: usize,
+    /// Whether a per-node cap was hit while reading the page's nodes.
+    /// Conservative: the cap may only have dropped edges that would not
+    /// have joined this page.
     pub(super) truncated: bool,
 }
 
@@ -27,62 +31,85 @@ pub(super) struct PageEdges {
 /// the first page, via `origin_on_page`). A self-loop sits on both of a
 /// node's sides, so the origin's are read from the traversal's `direction`
 /// alone: a hub's unrequested side is never loaded.
+///
+/// The page takes whole window nodes, each with all its joining edges, and
+/// ends before the node that would carry it past
+/// [`MAX_NEIGHBORS_EDGES_PER_PAGE`] (it always takes at least one). Which
+/// edges a node brings never depends on the page it lands on, so `limit`
+/// only splits one traversal into pages.
 pub(super) fn page_edges(
     id: &VerbId,
     memo: &mut EdgeMemo,
-    rank: &HashMap<String, usize>,
-    page: &[(u32, String, String)],
+    reached: &HashMap<String, Reached>,
+    window: &[(u32, String, String)],
     origin_on_page: Option<&str>,
     direction: Direction,
 ) -> anyhow::Result<PageEdges> {
     let mut truncated = false;
     let mut edges = Vec::new();
-    let mut push_edge = |edge: &RawEdge| -> anyhow::Result<bool> {
-        if edges.len() == MAX_NEIGHBORS_EDGES_PER_PAGE {
-            return Ok(false);
-        }
-        let src = VerbId::parse(&id.qualify(&edge.src))
-            .map_err(|error| anyhow::anyhow!("invalid stored edge source: {error}"))?;
-        let dst = VerbId::parse(&id.qualify(&edge.dst))
-            .map_err(|error| anyhow::anyhow!("invalid stored edge destination: {error}"))?;
-        let kind = yg_shard::EdgeKind::parse(&edge.kind)
-            .with_context(|| format!("the edge has unknown kind {:?}", edge.kind))?;
-        let provenance = yg_shard::Provenance::parse(&edge.provenance)
-            .with_context(|| format!("the edge has unknown provenance {:?}", edge.provenance))?;
-        edges.push(GraphEdge {
-            src,
-            dst,
-            kind,
-            provenance,
-            confidence: edge.confidence,
-            location: edge.location.clone(),
-        });
-        Ok(true)
-    };
     if let Some(local) = origin_on_page {
         let incident = memo.edges_of(local, direction)?;
         truncated |= incident.truncated;
-        for edge in incident.edges {
-            if edge.src == edge.dst && !push_edge(edge)? {
-                truncated = true;
-                break;
-            }
+        for edge in incident
+            .edges
+            .into_iter()
+            .filter(|edge| edge.src == edge.dst)
+        {
+            edges.push(graph_edge(id, edge)?);
         }
     }
-    'page_nodes: for (_, _, local) in page {
-        let my_rank = rank[local];
+    let mut nodes = 0;
+    for (_, _, local) in window {
+        let me = &reached[local];
         let incident = memo.edges_of(local, Direction::Both)?;
-        truncated |= incident.truncated;
-        for edge in incident.edges {
-            let qualifies = edge.src == edge.dst
-                || rank
-                    .get(edge.other_end(local))
-                    .is_some_and(|&far_rank| far_rank < my_rank);
-            if qualifies && !push_edge(edge)? {
-                truncated = true;
-                break 'page_nodes;
-            }
+        let mut joining: Vec<&RawEdge> = incident
+            .edges
+            .into_iter()
+            .filter(|edge| {
+                edge.src == edge.dst
+                    || reached
+                        .get(edge.other_end(local))
+                        .is_some_and(|far| far.rank < me.rank)
+            })
+            .collect();
+        if let Some(via) = &me.via
+            && !joining.iter().any(|edge| edge.rowid == via.rowid)
+        {
+            joining.push(via);
+            joining.sort_by(|left, right| left.order_key().cmp(&right.order_key()));
         }
+        if nodes > 0 && edges.len() + joining.len() > MAX_NEIGHBORS_EDGES_PER_PAGE {
+            break;
+        }
+        truncated |= incident.truncated;
+        for edge in joining {
+            edges.push(graph_edge(id, edge)?);
+        }
+        nodes += 1;
     }
-    Ok(PageEdges { edges, truncated })
+    Ok(PageEdges {
+        edges,
+        nodes,
+        truncated,
+    })
+}
+
+/// A stored edge in response form: endpoints qualified to external ids.
+fn graph_edge(id: &VerbId, edge: &RawEdge) -> anyhow::Result<GraphEdge> {
+    let src = VerbId::parse(&id.qualify(&edge.src))
+        .map_err(|error| anyhow::anyhow!("invalid stored edge source: {error}"))?;
+    let dst = VerbId::parse(&id.qualify(&edge.dst))
+        .map_err(|error| anyhow::anyhow!("invalid stored edge destination: {error}"))?;
+    let kind = yg_shard::EdgeKind::parse(&edge.kind)
+        .with_context(|| format!("the edge has unknown kind {:?}", edge.kind))?;
+    let provenance = yg_shard::Provenance::parse(&edge.provenance)
+        .with_context(|| format!("the edge has unknown provenance {:?}", edge.provenance))?;
+    Ok(GraphEdge {
+        src,
+        dst,
+        kind,
+        provenance,
+        confidence: edge.confidence,
+        location: edge.location.clone(),
+    })
 }

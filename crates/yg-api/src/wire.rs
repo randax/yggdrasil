@@ -117,6 +117,7 @@ mod tests {
             edges: vec![],
             next_cursor: None,
             truncated: false,
+            traversal_budget_exhausted: false,
         };
 
         assert_eq!(

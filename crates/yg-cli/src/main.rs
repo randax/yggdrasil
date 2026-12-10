@@ -820,6 +820,11 @@ async fn neighbors(
     if body.truncated {
         eprintln!("warning: neighborhood truncated at the server's safety limits");
     }
+    if body.traversal_budget_exhausted {
+        eprintln!(
+            "warning: traversal stopped at the server's traversal budget; deeper nodes are missing"
+        );
+    }
     if body.nodes.is_empty() {
         println!("no neighbors");
         return Ok(());

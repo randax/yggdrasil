@@ -217,6 +217,10 @@ pub struct NeighborsResponse {
     /// callers must OR this flag across pages.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
+    /// Whether the traversal stopped at the server's traversal budget,
+    /// so nodes past the last one returned are missing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub traversal_budget_exhausted: bool,
 }
 
 /// One commit as every transport serves it: the Verb's commit plus a
@@ -501,6 +505,7 @@ impl<R: ShardResolver + 'static> Engine<R> {
             edges: page.edges,
             next_cursor,
             truncated: page.truncated,
+            traversal_budget_exhausted: page.traversal_budget_exhausted,
         });
         drop(timer);
         Ok(self.observed(crate::Verb::Neighbors, response))
