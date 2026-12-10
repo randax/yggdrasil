@@ -13,6 +13,9 @@ mod go;
 mod java;
 mod python;
 mod rust;
+mod timing;
+
+pub(crate) use timing::{PassProgress, PassRecording, PassTimings};
 
 #[cfg(test)]
 mod tests;
@@ -150,7 +153,15 @@ const LANGUAGE_PACKS: &[LanguagePack] = &[
 /// Phase 2 resolves the facts repo-wide; it cannot run until every file
 /// is parsed.
 pub fn syntactic_pass(root: &Path) -> anyhow::Result<(Graph, Vec<SearchDoc>)> {
-    syntactic_pass_with_degradations(root, |path, degradation| match degradation {
+    let (graph, docs, _) = timed_syntactic_pass(root, &PassProgress::default())?;
+    Ok((graph, docs))
+}
+
+pub(crate) fn timed_syntactic_pass(
+    root: &Path,
+    progress: &PassProgress,
+) -> anyhow::Result<(Graph, Vec<SearchDoc>, PassTimings)> {
+    syntactic_pass_with_degradations(root, progress, |path, degradation| match degradation {
         FileDegradation::Stat(error) => {
             tracing::warn!(path = %path.display(), error = %error, "unable to stat file; skipping contents");
         }
@@ -170,13 +181,15 @@ pub fn syntactic_pass(root: &Path) -> anyhow::Result<(Graph, Vec<SearchDoc>)> {
 
 fn syntactic_pass_with_degradations<F>(
     root: &Path,
+    progress: &PassProgress,
     report_degradation: F,
-) -> anyhow::Result<(Graph, Vec<SearchDoc>)>
+) -> anyhow::Result<(Graph, Vec<SearchDoc>, PassTimings)>
 where
     F: FnMut(&Path, &FileDegradation),
 {
     syntactic_pass_with_io(
         root,
+        progress,
         report_degradation,
         |path: &Path| std::fs::metadata(path),
         |path: &Path| std::fs::read(path),
@@ -185,15 +198,17 @@ where
 
 fn syntactic_pass_with_io<F, M, R>(
     root: &Path,
+    progress: &PassProgress,
     mut report_degradation: F,
     mut metadata: M,
     mut read: R,
-) -> anyhow::Result<(Graph, Vec<SearchDoc>)>
+) -> anyhow::Result<(Graph, Vec<SearchDoc>, PassTimings)>
 where
     F: FnMut(&Path, &FileDegradation),
     M: FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
     R: FnMut(&Path) -> std::io::Result<Vec<u8>>,
 {
+    let clock = progress.start();
     let mut graph = Graph::default();
     let mut paths = Vec::new();
     collect_files(root, root, &mut paths)?;
@@ -274,9 +289,10 @@ where
             file_text.insert(path, cap_body(text));
         }
     }
+    clock.start_resolve();
     resolve::emit_edges(&files, &simple_files, &modules, &mut graph);
     let search_docs = build_search_docs(&graph, &file_text);
-    Ok((graph, search_docs))
+    Ok((graph, search_docs, clock.finish()))
 }
 
 /// The full-text documents for a built graph: one per Symbol (searchable

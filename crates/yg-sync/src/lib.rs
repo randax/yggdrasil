@@ -13,7 +13,10 @@ mod rate;
 mod shutdown;
 mod worker;
 
-pub use git::{GitFetcher, MirrorGuard, forge_token, lock_mirror, mirror_path, remote_head_commit};
+pub use git::{
+    GitFetcher, MirrorGuard, SyncKind, SyncResult, SyncedCommit, forge_token, lock_mirror,
+    mirror_path, remote_head_commit,
+};
 pub use leased_run::{ControlQueue, JobQueue, LeasedWork, OutcomeTimer, run_leased_job};
 pub use locator::{LocatorError, RepoLocator, UnclassifiedRepoLocator, join_clone_url};
 pub use metrics::Metrics;

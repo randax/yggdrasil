@@ -21,7 +21,10 @@ pub use forges::{
 pub use jobs::{
     InFlightJobState, JobKind, LeaseToken, LeasedFetch, LeasedIndex, LeasedJob, claim_due_sql,
 };
-pub use metrics::{JobOutcome, JobTimer, Metrics};
+pub use metrics::{
+    JobOutcome, JobStage, JobTimer, Metrics, NoopStageRecorder, StageRecorder, StageTimer,
+    time_stage,
+};
 pub use polling::{
     DuePoll, InvalidPollHeadSha, PollEtag, PollHeadObservation, PollHeadSha, PollLastModified,
     PollRecordOutcome, PollValidators,

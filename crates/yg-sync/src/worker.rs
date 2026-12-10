@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use yg_control::{
     ControlPlane, ForgeBudgetTake, ForgeUrl, JobOutcome, PollHeadObservation, PollRecordOutcome,
-    PollValidators,
+    PollValidators, StageRecorder,
 };
 
 use crate::forge::{
@@ -15,7 +15,7 @@ use crate::forge::{
     ForgeRequestBudget, ListedRepo, OrgDiscovery, RepoPollOutcome, RepoPoller, RepoSlug,
     github::discovery_client,
 };
-use crate::git::{GitFetcher, forge_token, lock_mirror, remote_head_commit};
+use crate::git::{GitFetcher, SyncedCommit, forge_token, lock_mirror, remote_head_commit};
 use crate::leased_run::{ControlQueue, LeasedWork, run_leased_job};
 use crate::locator::{join_clone_url, normalize_repo_slug};
 use crate::metrics::Metrics;
@@ -811,9 +811,13 @@ async fn list_org_repos_with_budget(
 }
 
 impl LeasedWork<yg_control::LeasedFetch> for SyncWorker {
-    type Output = String;
+    type Output = SyncedCommit;
 
-    async fn run(&self, job: &yg_control::LeasedFetch) -> anyhow::Result<String> {
+    async fn run(
+        &self,
+        job: &yg_control::LeasedFetch,
+        recorder: &dyn StageRecorder,
+    ) -> anyhow::Result<SyncedCommit> {
         let clone_url = join_clone_url(job.base_url.as_str(), &job.slug);
         let forge = self.registry.for_kind(&job.forge_kind);
         let auth = forge_token(job.token_env.as_deref(), &clone_url).map(|t| forge.git_auth(t));
@@ -822,16 +826,24 @@ impl LeasedWork<yg_control::LeasedFetch> for SyncWorker {
         let _serialize_same_mirror =
             lock_mirror(self.fetcher.cache_dir(), job.repo_id, FETCH_LEASE).await?;
         self.fetcher
-            .sync(job.repo_id, &clone_url, auth.as_ref(), job.fetch_depth)
+            .sync(
+                job.repo_id,
+                &clone_url,
+                auth.as_ref(),
+                job.fetch_depth,
+                recorder,
+            )
             .await
+            .map(|result| result.head)
     }
 
     async fn settle(
         &self,
         job: &yg_control::LeasedFetch,
-        commit: String,
+        commit: SyncedCommit,
+        _: &dyn StageRecorder,
     ) -> anyhow::Result<JobOutcome> {
-        if self.control.complete_fetch(job, &commit).await? {
+        if self.control.complete_fetch(job, commit.as_str()).await? {
             tracing::info!(slug = %job.slug, %commit, "synced");
             Ok(JobOutcome::Success)
         } else {

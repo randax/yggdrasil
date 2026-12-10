@@ -456,8 +456,9 @@ fn oversized_and_unreadable_files_warn_and_retain_file_nodes() {
 
     let mut warnings = Vec::new();
     let mut reads = Vec::new();
-    let (graph, search_docs) = syntactic_pass_with_io(
+    let (graph, search_docs, timings) = syntactic_pass_with_io(
         dir.path(),
+        &super::PassProgress::default(),
         |path, degradation| {
             let kind = match degradation {
                 FileDegradation::Stat(_) => "stat",
@@ -485,6 +486,8 @@ fn oversized_and_unreadable_files_warn_and_retain_file_nodes() {
         },
     )
     .expect("per-file degradation must not abort the index job");
+    assert!(timings.parse.is_some());
+    assert!(timings.resolve.is_some());
 
     let files = graph
         .nodes

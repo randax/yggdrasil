@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 use object_store::ObjectStore;
 use object_store::path::Path;
-use yg_control::{ShardOperationFence, ShardState, SupersededShard};
+use yg_control::{NoopStageRecorder, ShardOperationFence, ShardState, SupersededShard};
 use yg_shard::{Edge, Graph, Node, PreparedShard, SearchDoc};
 
 use super::{
@@ -87,12 +87,19 @@ async fn publish_and_settle<H: Harness>(harness: &H, commit: &str) -> Publicatio
         harness.repo_id(),
         commit,
         || prepared(commit),
+        &NoopStageRecorder,
     )
     .await
     .expect("publish");
-    settle_publication(harness.control(), &job, commit, publication)
-        .await
-        .expect("settle")
+    settle_publication(
+        harness.control(),
+        &job,
+        commit,
+        publication,
+        &NoopStageRecorder,
+    )
+    .await
+    .expect("settle")
 }
 
 async fn state<H: Harness>(harness: &H, commit: &str) -> Option<ShardState> {
@@ -147,12 +154,19 @@ async fn preparation_never_holds_the_revision_lock<H: Harness>(harness: &H) {
             fence.release().await;
             prepared(COMMIT_A).await
         },
+        &NoopStageRecorder,
     )
     .await
     .expect("publish");
-    settle_publication(harness.control(), &job, COMMIT_A, publication)
-        .await
-        .expect("settle");
+    settle_publication(
+        harness.control(),
+        &job,
+        COMMIT_A,
+        publication,
+        &NoopStageRecorder,
+    )
+    .await
+    .expect("settle");
 }
 
 async fn republishing_reuses_the_artifact_without_preparing<H: Harness>(harness: &H) {
@@ -165,12 +179,19 @@ async fn republishing_reuses_the_artifact_without_preparing<H: Harness>(harness:
         harness.repo_id(),
         COMMIT_A,
         || async { panic!("a published artifact must not be prepared again") },
+        &NoopStageRecorder,
     )
     .await
     .expect("publish");
-    let settled = settle_publication(harness.control(), &job, COMMIT_A, publication)
-        .await
-        .expect("settle");
+    let settled = settle_publication(
+        harness.control(),
+        &job,
+        COMMIT_A,
+        publication,
+        &NoopStageRecorder,
+    )
+    .await
+    .expect("settle");
 
     assert!(matches!(settled, PublicationSettlement::Applied { .. }));
     assert_eq!(harness.current_revision().await, Some(revision(COMMIT_A)));
@@ -221,12 +242,19 @@ async fn publishing_a_reclaiming_revision_defers<H: Harness>(harness: &H) {
         harness.repo_id(),
         COMMIT_A,
         || prepared(COMMIT_A),
+        &NoopStageRecorder,
     )
     .await
     .expect("publish");
-    let settled = settle_publication(harness.control(), &job, COMMIT_A, publication)
-        .await
-        .expect("settle");
+    let settled = settle_publication(
+        harness.control(),
+        &job,
+        COMMIT_A,
+        publication,
+        &NoopStageRecorder,
+    )
+    .await
+    .expect("settle");
 
     assert!(matches!(settled, PublicationSettlement::Deferred));
     assert_eq!(state(harness, COMMIT_A).await, Some(ShardState::Reclaiming));
@@ -264,13 +292,20 @@ async fn a_result_after_the_lease_lapsed_is_not_applied<H: Harness>(harness: &H)
         harness.repo_id(),
         COMMIT_A,
         || prepared(COMMIT_A),
+        &NoopStageRecorder,
     )
     .await
     .expect("publish");
 
-    let settled = settle_publication(harness.control(), &job, COMMIT_A, publication)
-        .await
-        .expect("settle");
+    let settled = settle_publication(
+        harness.control(),
+        &job,
+        COMMIT_A,
+        publication,
+        &NoopStageRecorder,
+    )
+    .await
+    .expect("settle");
 
     assert!(matches!(settled, PublicationSettlement::NotApplied));
     assert_eq!(harness.current_revision().await, None);
@@ -318,6 +353,7 @@ async fn publishing_during_reclamation_republishes_after_it<H: Harness>(harness:
             prepares.fetch_add(1, Ordering::SeqCst);
             prepared(COMMIT_A)
         },
+        &NoopStageRecorder,
     );
     // Polling the publisher first parks it on the held fence wherever the
     // adapter's earlier steps complete without yielding, as in-memory ones do.
@@ -327,6 +363,7 @@ async fn publishing_during_reclamation_republishes_after_it<H: Harness>(harness:
         &job,
         COMMIT_A,
         publication.expect("publish"),
+        &NoopStageRecorder,
     )
     .await
     .expect("settle");
@@ -351,12 +388,19 @@ async fn a_settled_job_cannot_settle_again<H: Harness>(harness: &H) {
             harness.repo_id(),
             COMMIT_A,
             || prepared(COMMIT_A),
+            &NoopStageRecorder,
         )
         .await
         .expect("publish");
-        let settled = settle_publication(harness.control(), &job, COMMIT_A, publication)
-            .await
-            .expect("settle");
+        let settled = settle_publication(
+            harness.control(),
+            &job,
+            COMMIT_A,
+            publication,
+            &NoopStageRecorder,
+        )
+        .await
+        .expect("settle");
         assert_eq!(
             matches!(settled, PublicationSettlement::Applied { .. }),
             expected_applied,
@@ -406,12 +450,19 @@ async fn a_deferred_job_retries_once_reclamation_finishes<H: Harness>(harness: &
         harness.repo_id(),
         COMMIT_A,
         || prepared(COMMIT_A),
+        &NoopStageRecorder,
     )
     .await
     .expect("publish");
-    let settled = settle_publication(harness.control(), &retry, COMMIT_A, publication)
-        .await
-        .expect("settle");
+    let settled = settle_publication(
+        harness.control(),
+        &retry,
+        COMMIT_A,
+        publication,
+        &NoopStageRecorder,
+    )
+    .await
+    .expect("settle");
 
     assert!(matches!(settled, PublicationSettlement::Applied { .. }));
     assert_eq!(harness.current_revision().await, Some(revision(COMMIT_A)));

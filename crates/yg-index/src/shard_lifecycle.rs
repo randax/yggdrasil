@@ -11,8 +11,8 @@ use futures::TryStreamExt;
 use object_store::ObjectStore;
 use object_store::path::Path;
 use yg_control::{
-    ControlPlane, LeasedIndex, ShardOperationFence, ShardOperationGuard, ShardRecord, ShardState,
-    SupersededShard, finish_shard_operation,
+    ControlPlane, JobStage, LeasedIndex, ShardOperationFence, ShardOperationGuard, ShardRecord,
+    ShardState, StageRecorder, StageTimer, SupersededShard, finish_shard_operation, time_stage,
 };
 use yg_shard::{PreparedShard, PublishedShard};
 
@@ -222,6 +222,7 @@ pub async fn publish_revision<C, P, F>(
     repo_id: i64,
     commit: &str,
     prepare: P,
+    recorder: &dyn StageRecorder,
 ) -> anyhow::Result<Publication<C::Fence>>
 where
     C: RevisionControl,
@@ -268,7 +269,14 @@ where
     // worker parsed lets us reuse its artifact without object writes.
     let shard = match yg_shard::published_shard(store, repo_id, commit).await? {
         Some(published) => published,
-        None => yg_shard::publish_shard(store, repo_id, commit, prepared).await?,
+        None => {
+            time_stage(
+                recorder,
+                JobStage::Upload,
+                yg_shard::publish_shard(store, repo_id, commit, prepared),
+            )
+            .await?
+        }
     };
     Ok(Publication(Attempt::Published { shard, operation }))
 }
@@ -279,7 +287,9 @@ pub async fn settle_publication<C: RevisionControl>(
     job: &C::Job,
     commit: &str,
     publication: Publication<C::Fence>,
+    recorder: &dyn StageRecorder,
 ) -> anyhow::Result<PublicationSettlement> {
+    let _stage = StageTimer::new(recorder, JobStage::Publish);
     match publication.0 {
         Attempt::Published { shard, operation } => {
             let applied = finish_shard_operation(

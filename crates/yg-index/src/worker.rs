@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use anyhow::Context;
 use object_store::ObjectStore;
-use yg_control::ControlPlane;
+use yg_control::{ControlPlane, JobStage, StageRecorder, time_stage};
 
 use crate::commit::CommitSha;
 use crate::history::{extract_history_for_commit, merge_history};
-use crate::pass::syntactic_pass;
+use crate::pass::{PassProgress, PassRecording, timed_syntactic_pass};
 use crate::shard_lifecycle::{
     Publication, PublicationSettlement, publish_revision, settle_publication,
 };
@@ -131,6 +131,7 @@ impl IndexWorker {
     async fn index(
         &self,
         job: &yg_control::LeasedIndex,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<Publication<yg_control::ShardOperationGuard>> {
         let commit = commit_for_job(&job.commit)?;
         publish_revision(
@@ -138,7 +139,8 @@ impl IndexWorker {
             self.store.as_ref(),
             job.repo_id,
             commit.as_str(),
-            || self.prepare(job, &commit),
+            || self.prepare(job, &commit, recorder),
+            recorder,
         )
         .await
     }
@@ -147,6 +149,7 @@ impl IndexWorker {
         &self,
         job: &yg_control::LeasedIndex,
         commit: &CommitSha,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<yg_shard::PreparedShard> {
         let checkout = tempfile::tempdir().context("creating a scratch checkout dir")?;
         // Materialize the checkout and walk the git history while the
@@ -160,25 +163,46 @@ impl IndexWorker {
         let history = {
             let _serialize_same_mirror =
                 yg_sync::lock_mirror(&self.git_cache, job.repo_id, INDEX_LEASE).await?;
-            let mirror = self.ensure_mirror_has(job, commit).await?;
+            let mirror = self.ensure_mirror_has(job, commit, recorder).await?;
             // The async archive pipeline is timeout- and kill-guarded, and
             // remains under the mirror lock until both children settle.
-            extract_tree(&mirror, commit, checkout.path()).await?;
+            time_stage(
+                recorder,
+                JobStage::Archive,
+                extract_tree(&mirror, commit, checkout.path()),
+            )
+            .await?;
             // The history walk runs its own (timeout- and kill-guarded) git
             // log, still under the mirror lock so a concurrent prune can't
             // GC objects mid-walk.
-            extract_history_for_commit(&mirror, commit).await?
+            time_stage(
+                recorder,
+                JobStage::History,
+                extract_history_for_commit(&mirror, commit),
+            )
+            .await?
         };
         let (mut graph, search_docs) = {
             let dest = checkout.path().to_path_buf();
-            tokio::task::spawn_blocking(move || syntactic_pass(&dest))
-                .await
-                .context("syntactic pass task panicked")??
+            let progress = Arc::new(PassProgress::default());
+            let recording = PassRecording::new(&progress, recorder);
+            let task_progress = progress.clone();
+            let (graph, docs, timings) =
+                tokio::task::spawn_blocking(move || timed_syntactic_pass(&dest, &task_progress))
+                    .await
+                    .context("syntactic pass task panicked")??;
+            recording.complete(timings);
+            (graph, docs)
         };
         // Fold history in once the syntactic File nodes exist — they are
         // the ground truth for which TOUCHES edges may keep their target.
         merge_history(&mut graph, history);
-        yg_shard::prepare_shard(graph, search_docs).await
+        time_stage(
+            recorder,
+            JobStage::SegmentBuild,
+            yg_shard::prepare_shard(graph, search_docs),
+        )
+        .await
     }
 
     /// The local mirror, guaranteed to contain the job's commit. The
@@ -189,6 +213,7 @@ impl IndexWorker {
         &self,
         job: &yg_control::LeasedIndex,
         commit: &CommitSha,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<PathBuf> {
         let mirror = yg_sync::mirror_path(&self.git_cache, job.repo_id);
         if commit_available(&mirror, commit).await {
@@ -200,7 +225,13 @@ impl IndexWorker {
         let auth = yg_sync::forge_token(job.token_env.as_deref(), &clone_url)
             .map(|token| forge.git_auth(token));
         yg_sync::GitFetcher::new(&self.git_cache)
-            .sync(job.repo_id, &clone_url, auth.as_ref(), job.fetch_depth)
+            .sync(
+                job.repo_id,
+                &clone_url,
+                auth.as_ref(),
+                job.fetch_depth,
+                recorder,
+            )
             .await
             .context("fetching the mirror for indexing")?;
         // A fetch brings the remote's *current* state, which is not
@@ -223,18 +254,24 @@ impl IndexWorker {
 impl yg_sync::LeasedWork<yg_control::LeasedIndex> for IndexWorker {
     type Output = Publication<yg_control::ShardOperationGuard>;
 
-    async fn run(&self, job: &yg_control::LeasedIndex) -> anyhow::Result<Self::Output> {
-        self.index(job).await
+    async fn run(
+        &self,
+        job: &yg_control::LeasedIndex,
+        recorder: &dyn StageRecorder,
+    ) -> anyhow::Result<Self::Output> {
+        self.index(job, recorder).await
     }
 
     async fn settle(
         &self,
         job: &yg_control::LeasedIndex,
         publication: Self::Output,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<yg_control::JobOutcome> {
         let slug = &job.slug;
         Ok(
-            match settle_publication(&self.control, job, &job.commit, publication).await? {
+            match settle_publication(&self.control, job, &job.commit, publication, recorder).await?
+            {
                 PublicationSettlement::Applied { shard } => {
                     tracing::info!(%slug, revision = %shard.revision, "indexed");
                     yg_control::JobOutcome::Success

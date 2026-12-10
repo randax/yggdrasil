@@ -167,6 +167,26 @@ is protected by the deployment network boundary. Metrics are process-local:
 deployment the API endpoint cannot aggregate the separate worker process.
 Configure `YG_WORKER_METRICS_ADDR` on each split worker and scrape that endpoint
 to collect its job and forge observations.
+
+`yggdrasil_job_duration_seconds_{bucket,sum,count}` measures the full claimed
+job attempt by `kind`. The histogram
+`yggdrasil_job_stage_duration_seconds_{bucket,sum,count}` breaks that time down
+by `kind` and `stage`, including failed and discarded attempts:
+
+| Kind | Stages |
+| --- | --- |
+| `fetch` | `clone`, `fetch`, `other` |
+| `index` | `clone`, `fetch`, `archive`, `history`, `parse`, `resolve`, `segment_build`, `upload`, `publish`, `other` |
+
+All valid stage series are registered at startup. Clone and fetch are separate
+operations; index jobs only use them if they need to repair their local mirror.
+`upload` measures Shard publication to object storage; `publish` measures
+control-plane settlement. `other` accounts for everything not explicitly timed,
+including mirror-lock waits. Summing stage `_sum` values for a kind gives its
+job-duration `_sum` (for completed attempts, apart from scrape interleaving).
+Stage counts only advance for stages actually attempted (or `other` for each
+reported job), so a skipped stage remains at zero until it runs.
+
 Shard-cache corruption remains `yggdrasil_shard_cache_evictions_total`; LRU
 capacity removals use the distinct
 `yggdrasil_shard_cache_capacity_evictions_total` counter so dashboards do not

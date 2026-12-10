@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use anyhow::Context;
 use base64::Engine;
+use yg_control::{JobStage, StageRecorder, StageTimer};
 
 use crate::forge::GitAuth;
 
@@ -60,6 +61,45 @@ pub fn mirror_path(cache_dir: &std::path::Path, repo_id: i64) -> PathBuf {
     cache_dir.join(format!("{repo_id}.git"))
 }
 
+/// The operation performed on the local mirror.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncKind {
+    Cloned,
+    Fetched,
+}
+
+impl SyncKind {
+    fn stage(self) -> JobStage {
+        match self {
+            Self::Cloned => JobStage::Clone,
+            Self::Fetched => JobStage::Fetch,
+        }
+    }
+}
+
+/// A commit resolved by Git after syncing the mirror.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedCommit(Box<str>);
+
+impl SyncedCommit {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for SyncedCommit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+/// The synced default-branch commit and whether the mirror was cloned or fetched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncResult {
+    pub head: SyncedCommit,
+    pub kind: SyncKind,
+}
+
 /// Mirrors remote repositories into a local cache of bare clones, one
 /// per repo at [`mirror_path`]. Used by the Sync worker on every fetch
 /// job, and by indexing workers to populate their local cache when a
@@ -83,7 +123,8 @@ impl GitFetcher {
 
     /// Bare-clone `clone_url` on first sight, fetch it afterwards; either
     /// way the cache ends at the remote's current state. Returns the
-    /// commit the remote's default branch points at.
+    /// commit the remote's default branch points at and the operation
+    /// performed, whose stage duration is recorded even on failure.
     ///
     /// A mirror that exists but isn't usable (interrupted clone, stray
     /// deletion) is discarded and re-cloned rather than left to fail
@@ -99,7 +140,8 @@ impl GitFetcher {
         clone_url: &str,
         auth: Option<&GitAuth>,
         depth: Option<i32>,
-    ) -> anyhow::Result<String> {
+        recorder: &dyn StageRecorder,
+    ) -> anyhow::Result<SyncResult> {
         let local = mirror_path(&self.cache_dir, repo_id);
         let depth_arg = depth.map(|n| format!("--depth={n}"));
         sweep_stale_partials(&self.cache_dir, repo_id).await;
@@ -116,6 +158,12 @@ impl GitFetcher {
         let usable = head_names_a_ref(&local.join("HEAD"))
             && local.join("objects").is_dir()
             && local.join("refs").is_dir();
+        let kind = if usable {
+            SyncKind::Fetched
+        } else {
+            SyncKind::Cloned
+        };
+        let _stage = StageTimer::new(recorder, kind.stage());
         if usable {
             let mut args: Vec<&str> = vec!["fetch", "--prune", "--quiet"];
             args.extend(depth_arg.as_deref());
@@ -243,7 +291,10 @@ impl GitFetcher {
         )
         .await
         .context("resolving the synced commit — the remote's HEAD may be unborn or dangling")?;
-        Ok(head.trim().to_string())
+        Ok(SyncResult {
+            head: SyncedCommit(head.trim().into()),
+            kind,
+        })
     }
 }
 
@@ -564,6 +615,93 @@ async fn run_git(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct ObservedStages(std::sync::Mutex<Vec<JobStage>>);
+
+    impl StageRecorder for ObservedStages {
+        fn observe_stage(&self, stage: JobStage, _: Duration) {
+            self.0.lock().unwrap().push(stage);
+        }
+    }
+
+    #[tokio::test]
+    async fn sync_records_clone_and_fetch_stages_including_failures() {
+        let remote = tempfile::tempdir().unwrap();
+        let remote_path = remote.path().to_str().unwrap();
+        run_git(
+            None,
+            &["-C", remote_path, "init", "--quiet", "-b", "main"],
+            None,
+        )
+        .await
+        .unwrap();
+        run_git(
+            None,
+            &[
+                "-C",
+                remote_path,
+                "-c",
+                "user.name=Test User",
+                "-c",
+                "user.email=test@example.test",
+                "commit",
+                "--allow-empty",
+                "--no-gpg-sign",
+                "--message=initial",
+            ],
+            None,
+        )
+        .await
+        .unwrap();
+        let expected_head = run_git(None, &["-C", remote_path, "rev-parse", "HEAD"], None)
+            .await
+            .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let fetcher = GitFetcher::new(cache.path());
+        let recorder = ObservedStages::default();
+        let _guard = lock_mirror(cache.path(), 1, Duration::from_secs(1))
+            .await
+            .unwrap();
+        for kind in [SyncKind::Cloned, SyncKind::Fetched] {
+            let result = fetcher
+                .sync(1, remote_path, None, None, &recorder)
+                .await
+                .unwrap();
+            assert_eq!(result.head.as_str(), expected_head.trim());
+            assert_eq!(result.kind, kind);
+        }
+        remote.close().unwrap();
+        let missing = cache
+            .path()
+            .join("nonexistent")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            fetcher
+                .sync(1, &missing, None, None, &recorder)
+                .await
+                .is_err()
+        );
+        let _other_guard = lock_mirror(cache.path(), 2, Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(
+            fetcher
+                .sync(2, &missing, None, None, &recorder)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            *recorder.0.lock().unwrap(),
+            [
+                JobStage::Clone,
+                JobStage::Fetch,
+                JobStage::Fetch,
+                JobStage::Clone
+            ],
+        );
+    }
 
     #[cfg(unix)]
     #[tokio::test]

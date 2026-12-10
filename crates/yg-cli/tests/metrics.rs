@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use yg_control::{JobKind, JobStage};
 
 async fn scrape(base: &str, token: Option<&str>) -> reqwest::Response {
     let request = reqwest::Client::new().get(format!("{base}/metrics"));
@@ -218,6 +219,70 @@ async fn indexing_and_queries_move_prometheus_metrics() {
         &["artifact=\"graph\""],
     ));
     assert!(text.contains("yggdrasil_shard_cache_evictions_total"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn indexing_accounts_for_job_time_by_stage() {
+    let (fixture, _repo_dir, fixture_url) = go_fixture_repo();
+    let db_name = create_test_db().await;
+    let (_server, base) = spawn_yg_serve(&db_name, |cmd| {
+        cmd.env("YG_BOOTSTRAP_TOKEN", TEST_TOKEN)
+            .env("YG_GIT_CACHE", fixture.path().join("git-cache"))
+            .env("YG_POLL_INTERVAL", "300");
+    });
+
+    let added = post_repo(&base, serde_json::json!({"url": fixture_url})).await;
+    assert!(added.status().is_success());
+    await_symbol(&base, "Hello", std::time::Duration::from_secs(30)).await;
+
+    // The graph can be visible just before job settlement records the timing.
+    let fetch_label = format!("kind=\"{}\"", JobKind::Fetch.as_str());
+    let clone_label = format!("stage=\"{}\"", JobStage::Clone.as_str());
+    let stage_count = "yggdrasil_job_stage_duration_seconds_count";
+    wait_for_sample_above(&base, stage_count, &[&fetch_label, &clone_label], 0.0).await;
+    let index_label = format!("kind=\"{}\"", JobKind::Index.as_str());
+    let text = wait_for_sample_above(
+        &base,
+        "yggdrasil_job_duration_seconds_count",
+        &[&index_label],
+        0.0,
+    )
+    .await;
+
+    let stage_sum = "yggdrasil_job_stage_duration_seconds_sum";
+    assert!(sample_value(&text, stage_count, &[&fetch_label, &clone_label]).unwrap() >= 1.0);
+
+    let mut sum = 0.0;
+    for stage in [
+        JobStage::Clone,
+        JobStage::Fetch,
+        JobStage::Archive,
+        JobStage::History,
+        JobStage::Parse,
+        JobStage::Resolve,
+        JobStage::SegmentBuild,
+        JobStage::Upload,
+        JobStage::Publish,
+        JobStage::Other,
+    ] {
+        let stage_label = format!("stage=\"{}\"", stage.as_str());
+        let labels = [&*index_label, &*stage_label];
+        let count = sample_value(&text, stage_count, &labels)
+            .unwrap_or_else(|| panic!("missing index stage {stage:?}"));
+        // Both workers share the mirror under --role=all, so the index
+        // worker needs neither a clone nor a self-healing fetch.
+        if matches!(stage, JobStage::Clone | JobStage::Fetch) {
+            assert_eq!(count, 0.0, "unexpected index stage {stage:?}");
+        } else {
+            assert!(count >= 1.0, "unobserved index stage {stage:?}");
+        }
+        sum += sample_value(&text, stage_sum, &labels).unwrap();
+    }
+    let total = sample_value(&text, "yggdrasil_job_duration_seconds_sum", &[&index_label]).unwrap();
+    assert!(
+        (sum - total).abs() < 1e-6,
+        "stage sum {sum} != job total {total}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
