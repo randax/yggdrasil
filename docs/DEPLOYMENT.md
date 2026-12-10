@@ -20,9 +20,10 @@ proxy in front of port 7311.
 
 The root `Dockerfile` builds the `yg` release binary with the Rust 1.96.0
 toolchain pinned by `rust-toolchain.toml`. The runtime is
-`debian:bookworm-slim`, runs as the numeric non-root user `10001:10001`, and
+`debian:trixie-slim`, runs as the numeric non-root user `10001:10001`, and
 contains only the runtime tools the combined role needs: Git, tar, and CA
-certificates. The image defaults to `yg serve --role=all`.
+certificates (Git 2.45+ is required for disabling lazy blob fetches). The image
+defaults to `yg serve --role=all`.
 
 Build it locally:
 

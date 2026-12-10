@@ -199,15 +199,19 @@ const HISTORY_LOG_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// `core.quotePath=false` so they match the File-node ids the checkout
 /// walk built; any that still don't are pruned by `merge_history`.)
 async fn git_log_history(git_dir: &Path, commit: &CommitSha) -> anyhow::Result<String> {
-    let mut cmd = tokio::process::Command::new("git");
-    cmd.arg("--git-dir")
-        .arg(git_dir)
-        .args(["-c", "core.quotePath=false"])
-        .args(["log", commit.as_str(), "--no-renames", "--name-only", "-z"])
-        .arg("--pretty=format:%H%x00%ct%x00%an%x00%ae%x00%s%x00")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .kill_on_drop(true);
+    let mut cmd = yg_sync::local_git_command(git_dir);
+    cmd.args(["-c", "core.quotePath=false"])
+        .args([
+            "log",
+            commit.as_str(),
+            // Raw author fields do not need .mailmap, and a bare partial
+            // clone must not read that file's blob as a side effect.
+            "--no-use-mailmap",
+            "--no-renames",
+            "--name-only",
+            "-z",
+        ])
+        .arg("--pretty=format:%H%x00%ct%x00%an%x00%ae%x00%s%x00");
     let out = tokio::time::timeout(HISTORY_LOG_TIMEOUT, cmd.output())
         .await
         .map_err(|_| {
@@ -219,10 +223,11 @@ async fn git_log_history(git_dir: &Path, commit: &CommitSha) -> anyhow::Result<S
         })?
         .context("running git log (is git installed on this worker?)")?;
     if !out.status.success() {
-        anyhow::bail!(
-            "git log {commit} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
+        return Err(yg_sync::GitExitError::new(
+            "log",
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ))
+        .with_context(|| format!("reading history for {commit}"));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }

@@ -4,22 +4,25 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::Context;
-use base64::Engine;
 use yg_control::{JobStage, StageRecorder, StageTimer};
 
 use crate::forge::GitAuth;
 
-/// Locale used for git's human-readable diagnostics, which rate-limit
-/// detection subsequently matches as English prose.
-const GIT_LOCALE: &str = "C";
+mod process;
 
-/// Construct every git child with the process-wide non-interactive and
-/// diagnostic-language contract applied in one place.
-fn git_command(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
-    let mut command = tokio::process::Command::new(program);
-    command.env("GIT_TERMINAL_PROMPT", "0");
-    command.env("LC_ALL", GIT_LOCALE);
-    command
+pub(crate) use process::run_git_with_input;
+use process::{GIT_TIMEOUT, run_git};
+pub use process::{GitExitError, local_git_command};
+
+/// A failed local object read can leave a mirror with a valid commit but
+/// corrupt tree or blob objects. Remember that across job retries.
+pub fn mirror_needs_rebuild(mirror: &std::path::Path) -> bool {
+    mirror.join("yg-needs-rebuild").exists()
+}
+
+pub fn mark_mirror_for_rebuild(mirror: &std::path::Path) -> anyhow::Result<()> {
+    std::fs::write(mirror.join("yg-needs-rebuild"), [])
+        .context("marking a damaged mirror for rebuild")
 }
 
 /// Resolve the Forge token for a clone: read the env var the control
@@ -66,15 +69,6 @@ pub fn mirror_path(cache_dir: &std::path::Path, repo_id: i64) -> PathBuf {
 pub enum SyncKind {
     Cloned,
     Fetched,
-}
-
-impl SyncKind {
-    fn stage(self) -> JobStage {
-        match self {
-            Self::Cloned => JobStage::Clone,
-            Self::Fetched => JobStage::Fetch,
-        }
-    }
 }
 
 /// A commit resolved by Git after syncing the mirror.
@@ -158,143 +152,195 @@ impl GitFetcher {
         let usable = head_names_a_ref(&local.join("HEAD"))
             && local.join("objects").is_dir()
             && local.join("refs").is_dir();
-        let kind = if usable {
-            SyncKind::Fetched
+        let (kind, head) = if usable && !mirror_needs_rebuild(&local) {
+            let fetched = {
+                let _stage = StageTimer::new(recorder, JobStage::Fetch);
+                Self::fetch(&local, clone_url, auth, depth_arg.as_deref()).await
+            };
+            match fetched {
+                Ok(head) => (SyncKind::Fetched, head),
+                Err(error) => {
+                    // Do not discard the cache if the remote cannot be reached.
+                    // Preserve the original fetch diagnostics for rate-limit detection.
+                    if remote_head(clone_url, auth).await.is_err() {
+                        return Err(error);
+                    }
+                    tracing::warn!(%clone_url, error = format!("{error:#}"), "fetch failed but remote answered; rebuilding mirror");
+                    let _stage = StageTimer::new(recorder, JobStage::Clone);
+                    let head = self
+                        .clone_mirror(repo_id, &local, clone_url, auth, depth_arg.as_deref())
+                        .await?;
+                    (SyncKind::Cloned, head)
+                }
+            }
         } else {
-            SyncKind::Cloned
+            // A marked mirror still has a usable skeleton. Confirm the remote
+            // is reachable before discarding it.
+            if usable {
+                remote_head(clone_url, auth).await?;
+            }
+            let _stage = StageTimer::new(recorder, JobStage::Clone);
+            let head = self
+                .clone_mirror(repo_id, &local, clone_url, auth, depth_arg.as_deref())
+                .await?;
+            (SyncKind::Cloned, head)
         };
-        let _stage = StageTimer::new(recorder, kind.stage());
-        if usable {
-            let mut args: Vec<&str> = vec!["fetch", "--prune", "--quiet"];
-            args.extend(depth_arg.as_deref());
-            // git never deepens a shallow mirror on its own: when the
-            // depth override is gone but the mirror is still shallow,
-            // ask for the rest of history explicitly.
-            if depth.is_none() && local.join("shallow").exists() {
-                args.push("--unshallow");
-            }
-            // clone --bare configures no fetch refspec; mirror branches
-            // explicitly (refs/heads only — not refs/*, which on GitHub
-            // would drag in every change request's head).
-            args.extend(["origin", "+refs/heads/*:refs/heads/*"]);
-            run_git(Some(&local), &args, auth)
-                .await
-                .with_context(|| format!("fetching {clone_url}"))?;
-            // git fetch never moves a bare mirror's HEAD — it stays
-            // wherever clone set it. After a remote default-branch
-            // rename, HEAD would dangle (--prune deleted the old ref)
-            // or silently pin the old branch; re-derive it from the
-            // remote on every fetch. Best-effort: the fetch itself
-            // succeeded, and a HEAD left dangling fails the resolve
-            // below loudly — a hiccup here must not fail a healthy
-            // fetch.
-            match remote_head(clone_url, auth).await {
-                // Only re-point at a branch this fetch actually brought:
-                // one created-and-made-default after the fetch
-                // enumerated refs would leave HEAD dangling until the
-                // next sync fetches it.
-                Ok(RemoteHead::Branch(branch)) => {
-                    let target = format!("refs/heads/{branch}");
-                    if git_says_yes(&local, &["rev-parse", "--verify", "--quiet", &target])
-                        .await
-                        .unwrap_or(false)
-                        && let Err(e) =
-                            run_git(Some(&local), &["symbolic-ref", "HEAD", &target], None).await
-                    {
-                        tracing::warn!(%clone_url, error = format!("{e:#}"), "could not re-point the mirror's HEAD; keeping the old one");
-                    }
-                }
-                // The server hides the symref (old protocol, stripping
-                // proxy) but still advertises HEAD's commit. A healthy
-                // symref HEAD is left alone — never pinned to today's
-                // tip — but a dangling one is detached at that commit,
-                // and an already-detached one (a previous heal here) is
-                // advanced to it, or the synced commit would freeze at
-                // detach time forever. Probe failures err toward not
-                // writing.
-                Ok(RemoteHead::Commit(oid)) => {
-                    let healthy_symref = git_says_yes(&local, &["symbolic-ref", "-q", "HEAD"])
-                        .await
-                        .unwrap_or(true)
-                        && git_says_yes(
-                            &local,
-                            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-                        )
-                        .await
-                        .unwrap_or(true);
-                    let have_commit =
-                        git_says_yes(&local, &["cat-file", "-e", &format!("{oid}^{{commit}}")])
-                            .await
-                            .unwrap_or(false);
-                    if !healthy_symref
-                        && have_commit
-                        && let Err(e) = run_git(
-                            Some(&local),
-                            &["update-ref", "--no-deref", "HEAD", &oid],
-                            None,
-                        )
-                        .await
-                    {
-                        tracing::warn!(%clone_url, error = format!("{e:#}"), "could not point the mirror's HEAD at the remote's HEAD commit");
-                    }
-                }
-                // An unborn or hidden remote HEAD: keep what we have.
-                Ok(RemoteHead::Unknown) => {}
-                Err(e) => {
-                    tracing::warn!(%clone_url, error = format!("{e:#}"), "could not read the remote HEAD; keeping the mirror's");
-                }
-            }
-        } else {
-            remove_dir_if_present(&local)
-                .await
-                .context("clearing an unusable mirror from the git cache")?;
-            tokio::fs::create_dir_all(&self.cache_dir)
-                .await
-                .context("creating the git cache directory")?;
-            // Clone beside the final path, then rename: the real path
-            // only ever holds a complete mirror, however the clone dies.
-            // Each attempt gets its own partial dir (pid + counter), so
-            // two workers whose leases overlapped never write into one
-            // another's tree; the loser's rename fails and cleans up.
-            static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let partial = self.cache_dir.join(format!(
-                "{}.{}-{}",
-                partial_prefix(repo_id),
-                std::process::id(),
-                ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            ));
-            let mut args: Vec<&str> = vec!["clone", "--bare", "--quiet"];
-            args.extend(depth_arg.as_deref());
-            let partial_str = partial.to_str().context("git cache path is not UTF-8")?;
-            args.extend([clone_url, partial_str]);
-            let cloned_into_place = async {
-                run_git(None, &args, auth)
-                    .await
-                    .with_context(|| format!("cloning {clone_url}"))?;
-                tokio::fs::rename(&partial, &local)
-                    .await
-                    .context("moving the finished clone into place")
-            }
-            .await;
-            if cloned_into_place.is_err() {
-                let _ = remove_dir_if_present(&partial).await;
-            }
-            cloned_into_place?;
-        }
+        Ok(SyncResult { head, kind })
+    }
+
+    async fn resolve_head(local: &std::path::Path) -> anyhow::Result<SyncedCommit> {
         // --verify HEAD^{commit}: on a dangling HEAD, plain `rev-parse
         // HEAD` exits 0 and prints the literal string "HEAD" — which
         // would be recorded as the synced commit. Fail loudly instead.
-        let head = run_git(
-            Some(&local),
+        let head = run_git_with_input(
+            Some(local),
             &["rev-parse", "--verify", "HEAD^{commit}"],
             None,
+            None,
+            true,
         )
         .await
         .context("resolving the synced commit — the remote's HEAD may be unborn or dangling")?;
-        Ok(SyncResult {
-            head: SyncedCommit(head.trim().into()),
-            kind,
-        })
+        Ok(SyncedCommit(head.trim().into()))
+    }
+
+    async fn fetch(
+        local: &std::path::Path,
+        clone_url: &str,
+        auth: Option<&GitAuth>,
+        depth_arg: Option<&str>,
+    ) -> anyhow::Result<SyncedCommit> {
+        let mut args: Vec<&str> = vec!["fetch", "--prune", "--quiet"];
+        // Git reuses remote.origin.partialclonefilter for subsequent fetches.
+        // Existing full mirrors have no filter and stay full.
+        args.extend(depth_arg);
+        // git never deepens a shallow mirror on its own: when the
+        // depth override is gone but the mirror is still shallow,
+        // ask for the rest of history explicitly.
+        if depth_arg.is_none() && local.join("shallow").exists() {
+            args.push("--unshallow");
+        }
+        // clone --bare configures no fetch refspec; mirror branches
+        // explicitly (refs/heads only — not refs/*, which on GitHub
+        // would drag in every change request's head).
+        args.extend(["origin", "+refs/heads/*:refs/heads/*"]);
+        run_git_with_input(Some(local), &args, auth, None, true)
+            .await
+            .with_context(|| format!("fetching {clone_url}"))?;
+        // git fetch never moves a bare mirror's HEAD — it stays
+        // wherever clone set it. After a remote default-branch
+        // rename, HEAD would dangle (--prune deleted the old ref)
+        // or silently pin the old branch; re-derive it from the
+        // remote on every fetch. Best-effort: the fetch itself
+        // succeeded, and a HEAD left dangling fails the resolve
+        // below loudly — a hiccup here must not fail a healthy
+        // fetch.
+        match remote_head(clone_url, auth).await {
+            // Only re-point at a branch this fetch actually brought:
+            // one created-and-made-default after the fetch
+            // enumerated refs would leave HEAD dangling until the
+            // next sync fetches it.
+            Ok(RemoteHead::Branch(branch)) => {
+                let target = format!("refs/heads/{branch}");
+                if git_says_yes(local, &["rev-parse", "--verify", "--quiet", &target])
+                    .await
+                    .unwrap_or(false)
+                    && let Err(e) =
+                        run_git(Some(local), &["symbolic-ref", "HEAD", &target], None).await
+                {
+                    tracing::warn!(%clone_url, error = format!("{e:#}"), "could not re-point the mirror's HEAD; keeping the old one");
+                }
+            }
+            // The server hides the symref (old protocol, stripping
+            // proxy) but still advertises HEAD's commit. A healthy
+            // symref HEAD is left alone — never pinned to today's
+            // tip — but a dangling one is detached at that commit,
+            // and an already-detached one (a previous heal here) is
+            // advanced to it, or the synced commit would freeze at
+            // detach time forever. Probe failures err toward not
+            // writing.
+            Ok(RemoteHead::Commit(oid)) => {
+                let healthy_symref = git_says_yes(local, &["symbolic-ref", "-q", "HEAD"])
+                    .await
+                    .unwrap_or(true)
+                    && git_says_yes(
+                        local,
+                        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                    )
+                    .await
+                    .unwrap_or(true);
+                let have_commit =
+                    git_says_yes(local, &["cat-file", "-e", &format!("{oid}^{{commit}}")])
+                        .await
+                        .unwrap_or(false);
+                if !healthy_symref
+                    && have_commit
+                    && let Err(e) = run_git(
+                        Some(local),
+                        &["update-ref", "--no-deref", "HEAD", &oid],
+                        None,
+                    )
+                    .await
+                {
+                    tracing::warn!(%clone_url, error = format!("{e:#}"), "could not point the mirror's HEAD at the remote's HEAD commit");
+                }
+            }
+            // An unborn or hidden remote HEAD: keep what we have.
+            Ok(RemoteHead::Unknown) => {}
+            Err(e) => {
+                tracing::warn!(%clone_url, error = format!("{e:#}"), "could not read the remote HEAD; keeping the mirror's");
+            }
+        }
+        Self::resolve_head(local).await
+    }
+
+    async fn clone_mirror(
+        &self,
+        repo_id: i64,
+        local: &std::path::Path,
+        clone_url: &str,
+        auth: Option<&GitAuth>,
+        depth_arg: Option<&str>,
+    ) -> anyhow::Result<SyncedCommit> {
+        tokio::fs::create_dir_all(&self.cache_dir)
+            .await
+            .context("creating the git cache directory")?;
+        // Clone beside the final path, then rename: the real path
+        // only ever holds a complete mirror, however the clone dies.
+        // Each attempt gets its own partial dir (pid + counter), so
+        // interrupted attempts never write into the live mirror.
+        static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let partial = self.cache_dir.join(format!(
+            "{}.{}-{}",
+            partial_prefix(repo_id),
+            std::process::id(),
+            ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let mut args: Vec<&str> = vec!["clone", "--bare", "--quiet", "--filter=blob:none"];
+        args.extend(depth_arg);
+        let partial_str = partial.to_str().context("git cache path is not UTF-8")?;
+        args.extend([clone_url, partial_str]);
+        let cloned_into_place = async {
+            run_git(None, &args, auth)
+                .await
+                .with_context(|| format!("cloning {clone_url}"))?;
+            let head = Self::resolve_head(&partial).await?;
+            // A successful remote probe does not guarantee the subsequent
+            // transfer will succeed. Keep the old cache until replacement
+            // has been downloaded, so a network failure cannot discard it.
+            remove_dir_if_present(local)
+                .await
+                .context("clearing an unusable mirror from the git cache")?;
+            tokio::fs::rename(&partial, local)
+                .await
+                .context("moving the finished clone into place")?;
+            Ok(head)
+        }
+        .await;
+        if cloned_into_place.is_err() {
+            let _ = remove_dir_if_present(&partial).await;
+        }
+        cloned_into_place
     }
 }
 
@@ -360,10 +406,8 @@ async fn remote_head(clone_url: &str, auth: Option<&GitAuth>) -> anyhow::Result<
 /// answer a question about repository state. `--git-dir` for the same
 /// no-discovery reason as [`run_git`].
 async fn git_says_yes(dir: &std::path::Path, args: &[&str]) -> anyhow::Result<bool> {
-    let mut cmd = git_command("git");
-    cmd.arg("--git-dir").arg(dir);
+    let mut cmd = local_git_command(dir);
     cmd.args(args);
-    cmd.kill_on_drop(true);
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::null());
     let status = tokio::time::timeout(GIT_TIMEOUT, cmd.status())
@@ -542,78 +586,9 @@ async fn remove_dir_if_present(path: &std::path::Path) -> std::io::Result<()> {
     }
 }
 
-/// Last-resort cap on a single git invocation. Network stalls — the
-/// realistic hang, a blackholed connection that never RSTs — are
-/// killed within ~a minute by the low-speed guard in [`run_git`]; this
-/// backstop only fires on non-network hangs (a dead cache filesystem),
-/// so it is sized to never kill a legitimately slow cold clone of a
-/// huge repo. Such a clone outlives its job's lease, but it still
-/// lands the mirror — the re-claimed job then needs only a cheap
-/// fetch. The timeout drops the future and `kill_on_drop` reaps git.
-const GIT_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
-
-/// Run git non-interactively, returning stdout. The Forge token travels
-/// via `GIT_CONFIG_*` environment variables — never the command line
-/// (visible in `ps`) and never the on-disk config.
-///
-/// `dir` is passed as `--git-dir`, not `-C`: `-C` *discovers* the
-/// repository, climbing parent directories when `dir` isn't one — a
-/// torn mirror inside some enclosing checkout would have its destructive
-/// fetch run against that checkout instead of failing.
-async fn run_git(
-    dir: Option<&std::path::Path>,
-    args: &[&str],
-    auth: Option<&GitAuth>,
-) -> anyhow::Result<String> {
-    let mut cmd = git_command("git");
-    if let Some(dir) = dir {
-        cmd.arg("--git-dir").arg(dir);
-    }
-    cmd.args(args);
-    // If this future is dropped (shutdown, lease handling), take the git
-    // process down with it instead of orphaning a half-done clone.
-    cmd.kill_on_drop(true);
-    // Transfers that stall — under 1 KB/s for a minute straight — are
-    // dead connections, not slow ones; have git kill them itself so a
-    // blackholed remote fails the job in ~a minute instead of holding
-    // the worker loop and the mirror lock until GIT_TIMEOUT.
-    let mut config = vec![
-        ("http.lowSpeedLimit", "1024".to_string()),
-        ("http.lowSpeedTime", "60".to_string()),
-    ];
-    if let Some(auth) = auth {
-        // The forge adapter dictates the username its tokens pair with.
-        let basic = base64::engine::general_purpose::STANDARD
-            .encode(format!("{}:{}", auth.username, auth.token));
-        config.push(("http.extraHeader", format!("Authorization: Basic {basic}")));
-    }
-    cmd.env("GIT_CONFIG_COUNT", config.len().to_string());
-    for (i, (key, value)) in config.iter().enumerate() {
-        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key);
-        cmd.env(format!("GIT_CONFIG_VALUE_{i}"), value);
-    }
-    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "git {} still running after {} hours; killed (hung filesystem?)",
-                args.first().unwrap_or(&"?"),
-                GIT_TIMEOUT.as_secs() / 3600
-            )
-        })?
-        .context("running git (is it installed on this worker?)")?;
-    if !out.status.success() {
-        anyhow::bail!(
-            "git {} failed: {}",
-            args.first().unwrap_or(&"?"),
-            String::from_utf8_lossy(&out.stderr).trim()
-        );
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
 #[cfg(test)]
 mod tests {
+    use super::process::git_command;
     use super::*;
 
     #[derive(Default)]
@@ -671,7 +646,20 @@ mod tests {
             assert_eq!(result.head.as_str(), expected_head.trim());
             assert_eq!(result.kind, kind);
         }
-        remote.close().unwrap();
+        let mirror = mirror_path(cache.path(), 1);
+        // A malformed config leaves the bare skeleton intact, but makes
+        // fetch fail. A reachable remote permits exactly one re-clone.
+        std::fs::write(mirror.join("config"), b"[broken\n").unwrap();
+        let healed = fetcher
+            .sync(1, remote_path, None, None, &recorder)
+            .await
+            .unwrap();
+        assert_eq!(healed.kind, SyncKind::Cloned);
+        assert_eq!(healed.head.as_str(), expected_head.trim());
+
+        // The persistent marker must survive an unreachable remote, then
+        // trigger a clone rather than another fetch when the remote returns.
+        mark_mirror_for_rebuild(&mirror).unwrap();
         let missing = cache
             .path()
             .join("nonexistent")
@@ -683,6 +671,26 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(mirror_needs_rebuild(&mirror));
+        assert_eq!(
+            fetcher
+                .sync(1, remote_path, None, None, &recorder)
+                .await
+                .unwrap()
+                .kind,
+            SyncKind::Cloned
+        );
+        assert!(!mirror_needs_rebuild(&mirror));
+        remote.close().unwrap();
+        let error = fetcher
+            .sync(1, &missing, None, None, &recorder)
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("git fetch failed:"),
+            "{error:#}"
+        );
+        assert!(mirror.join("HEAD").exists());
         let _other_guard = lock_mirror(cache.path(), 2, Duration::from_secs(1))
             .await
             .unwrap();
@@ -697,6 +705,9 @@ mod tests {
             [
                 JobStage::Clone,
                 JobStage::Fetch,
+                JobStage::Fetch,
+                JobStage::Clone,
+                JobStage::Clone,
                 JobStage::Fetch,
                 JobStage::Clone
             ],

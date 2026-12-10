@@ -17,7 +17,8 @@ RUN --mount=type=cache,id=yg-cargo-registry,target=/usr/local/cargo/registry \
     cargo build --locked --release --package yg-cli --bin yg && \
     cp /workspace/target/release/yg /tmp/yg
 
-FROM debian:bookworm-slim AS runtime
+# Git >= 2.45 is required to disable implicit promisor fetches.
+FROM debian:trixie-slim AS runtime
 
 RUN apt-get update && \
     apt-get install --no-install-recommends --yes ca-certificates git tar && \

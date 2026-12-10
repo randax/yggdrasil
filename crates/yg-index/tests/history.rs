@@ -384,3 +384,80 @@ async fn extraction_errors_when_git_log_cannot_resolve_the_commit() {
         "an unresolvable commit must error, not yield an empty graph"
     );
 }
+
+#[tokio::test]
+async fn blobless_history_walk_keeps_all_file_contents_missing() {
+    let (_root, repo) = init_repo();
+    git(&repo, &[], &["config", "uploadpack.allowFilter", "true"]);
+    git(
+        &repo,
+        &[],
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let old = commit_as(
+        &repo,
+        "Alice",
+        "alice@example.com",
+        1_000_000_000,
+        "first",
+        &[
+            ("foo.go", "package main\nfunc Old() {}\n"),
+            (
+                ".mailmap",
+                "Mapped <mapped@example.com> <alice@example.com>\n",
+            ),
+        ],
+    );
+    let old_blob = git(&repo, &[], &["rev-parse", "HEAD:foo.go"]);
+    let head = commit_as(
+        &repo,
+        "Alice",
+        "alice@example.com",
+        1_000_000_001,
+        "second",
+        &[("foo.go", "package main\nfunc New() {}\n")],
+    );
+    let new_blob = git(&repo, &[], &["rev-parse", "HEAD:foo.go"]);
+    let mailmap = git(&repo, &[], &["rev-parse", "HEAD:.mailmap"]);
+    let cache = tempfile::tempdir().unwrap();
+    let mirror = cache.path().join("mirror.git");
+    git(
+        &repo,
+        &[],
+        &[
+            "clone",
+            "--bare",
+            "--filter=blob:none",
+            &format!("file://{}", repo.display()),
+            mirror.to_str().unwrap(),
+        ],
+    );
+    let assert_blobs_missing = || {
+        for blob in [&old_blob, &new_blob, &mailmap] {
+            let output = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(&mirror)
+                .args(["cat-file", "-e", blob])
+                .env("GIT_NO_LAZY_FETCH", "1")
+                .output()
+                .unwrap();
+            assert!(!output.status.success(), "blob {blob} must stay absent");
+        }
+    };
+    assert_blobs_missing();
+    let graph = yg_index::extract_history(&mirror, &head).await.unwrap();
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .any(|node| node.id == "contributor:alice@example.com")
+    );
+    for sha in [old, head] {
+        assert!(graph.edges.iter().any(|edge| {
+            edge.kind == EdgeKind::Touches
+                && edge.src == format!("commit:{sha}")
+                && edge.dst == "file:foo.go"
+        }));
+    }
+    assert_blobs_missing();
+}

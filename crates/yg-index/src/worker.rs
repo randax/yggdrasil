@@ -6,6 +6,8 @@ use std::time::Duration;
 use anyhow::Context;
 use object_store::ObjectStore;
 use yg_control::{ControlPlane, JobStage, StageRecorder, time_stage};
+use yg_sync::forge::GitAuth;
+use yg_sync::{BlobHydrationError, GitExitError};
 
 use crate::commit::CommitSha;
 use crate::history::{extract_history_for_commit, merge_history};
@@ -163,22 +165,42 @@ impl IndexWorker {
         let history = {
             let _serialize_same_mirror =
                 yg_sync::lock_mirror(&self.git_cache, job.repo_id, INDEX_LEASE).await?;
-            let mirror = self.ensure_mirror_has(job, commit, recorder).await?;
+            let clone_url = yg_sync::join_clone_url(job.base_url.as_str(), &job.slug);
+            let forge = yg_sync::forge::builtin().for_kind(&job.forge_kind);
+            let auth = yg_sync::forge_token(job.token_env.as_deref(), &clone_url)
+                .map(|token| forge.git_auth(token));
+            let mirror = self
+                .ensure_mirror_has(job, commit, &clone_url, auth.as_ref(), recorder)
+                .await?;
+            if let Err(error) =
+                yg_sync::hydrate_tree_blobs(&mirror, commit.as_str(), auth.as_ref(), recorder).await
+            {
+                record_hydration_failure(&mirror, &error).await;
+                return Err(error.into());
+            }
             // The async archive pipeline is timeout- and kill-guarded, and
             // remains under the mirror lock until both children settle.
-            time_stage(
-                recorder,
-                JobStage::Archive,
-                extract_tree(&mirror, commit, checkout.path()),
+            record_local_git_failure(
+                &mirror,
+                time_stage(
+                    recorder,
+                    JobStage::Archive,
+                    extract_tree(&mirror, commit, checkout.path()),
+                )
+                .await,
             )
             .await?;
             // The history walk runs its own (timeout- and kill-guarded) git
             // log, still under the mirror lock so a concurrent prune can't
             // GC objects mid-walk.
-            time_stage(
-                recorder,
-                JobStage::History,
-                extract_history_for_commit(&mirror, commit),
+            record_local_git_failure(
+                &mirror,
+                time_stage(
+                    recorder,
+                    JobStage::History,
+                    extract_history_for_commit(&mirror, commit),
+                )
+                .await,
             )
             .await?
         };
@@ -213,25 +235,17 @@ impl IndexWorker {
         &self,
         job: &yg_control::LeasedIndex,
         commit: &CommitSha,
+        clone_url: &str,
+        auth: Option<&GitAuth>,
         recorder: &dyn StageRecorder,
     ) -> anyhow::Result<PathBuf> {
         let mirror = yg_sync::mirror_path(&self.git_cache, job.repo_id);
-        if commit_available(&mirror, commit).await {
+        if !yg_sync::mirror_needs_rebuild(&mirror) && commit_available(&mirror, commit).await {
             return Ok(mirror);
         }
-        let clone_url = yg_sync::join_clone_url(job.base_url.as_str(), &job.slug);
-        tracing::info!(slug = %job.slug, "local mirror lacks the commit; fetching");
-        let forge = yg_sync::forge::builtin().for_kind(&job.forge_kind);
-        let auth = yg_sync::forge_token(job.token_env.as_deref(), &clone_url)
-            .map(|token| forge.git_auth(token));
+        tracing::info!(slug = %job.slug, "local mirror lacks the commit or needs rebuilding; fetching");
         yg_sync::GitFetcher::new(&self.git_cache)
-            .sync(
-                job.repo_id,
-                &clone_url,
-                auth.as_ref(),
-                job.fetch_depth,
-                recorder,
-            )
+            .sync(job.repo_id, clone_url, auth, job.fetch_depth, recorder)
             .await
             .context("fetching the mirror for indexing")?;
         // A fetch brings the remote's *current* state, which is not
@@ -305,12 +319,8 @@ fn commit_for_job(commit: &str) -> anyhow::Result<CommitSha> {
 /// mirror into whatever repository encloses the cache dir and answer
 /// for the wrong repo.
 async fn commit_available(mirror: &Path, commit: &CommitSha) -> bool {
-    let mut cmd = tokio::process::Command::new("git");
-    cmd.arg("--git-dir")
-        .arg(mirror)
-        .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
-        .env("LC_ALL", "C");
-    cmd.kill_on_drop(true);
+    let mut cmd = yg_sync::local_git_command(mirror);
+    cmd.args(["cat-file", "-e", &format!("{commit}^{{commit}}")]);
     commit_probe_succeeds_before(mirror, COMMIT_PROBE_TIMEOUT, cmd.status()).await
 }
 
@@ -334,6 +344,69 @@ async fn commit_probe_succeeds_before(
             );
             false
         }
+    }
+}
+
+/// Mark a mirror that failed a local object read for the next job to
+/// rebuild. Never discard it here or on transport errors: the sync path
+/// first checks that the remote is reachable before replacing it.
+async fn record_local_git_failure<T>(
+    mirror: &Path,
+    result: anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    if let Err(error) = &result {
+        if error.is::<ArchiveUnpackFailure>() {
+            // A tar failure can close the pipe while git is still
+            // running; even git's diagnostics may be unrelated to the
+            // actual cause. Confirm corruption before marking.
+            mark_if_fsck_fails(mirror).await;
+        } else if error.is::<GitExitError>() {
+            mark_suspect_mirror(mirror);
+        }
+    }
+    result
+}
+
+fn mark_suspect_mirror(mirror: &Path) {
+    if let Err(error) = yg_sync::mark_mirror_for_rebuild(mirror) {
+        tracing::warn!(mirror = %mirror.display(), %error, "could not mark mirror for rebuilding");
+    }
+}
+
+async fn record_hydration_failure(mirror: &Path, error: &BlobHydrationError) {
+    match error {
+        BlobHydrationError::Inspect(error) if error.is::<GitExitError>() => {
+            mark_suspect_mirror(mirror);
+        }
+        // A failed inspection or blob fetch may mean corrupt local
+        // objects, or simply a transient process/network/auth failure.
+        // Check the local store without lazy fetching before blaming it.
+        BlobHydrationError::Inspect(_) | BlobHydrationError::Fetch(_) => {
+            mark_if_fsck_fails(mirror).await;
+        }
+    }
+}
+
+async fn mark_if_fsck_fails(mirror: &Path) {
+    let mut cmd = yg_sync::local_git_command(mirror);
+    cmd.args(["fsck", "--no-dangling", "--no-progress"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if let Ok(Ok(status)) = tokio::time::timeout(TREE_EXTRACTION_TIMEOUT, cmd.status()).await
+        && status.code().is_some_and(|code| code != 0)
+    {
+        mark_suspect_mirror(mirror);
+    }
+}
+
+/// Both halves of the archive pipeline failed, so git's exit status alone
+/// is not evidence of a damaged mirror.
+#[derive(Debug)]
+struct ArchiveUnpackFailure(String);
+
+impl std::fmt::Display for ArchiveUnpackFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
@@ -364,22 +437,15 @@ async fn extract_tree_pipeline(
     dest: &Path,
 ) -> anyhow::Result<()> {
     use std::process::Stdio;
-    let mut archive_cmd = tokio::process::Command::new("git");
+    let mut archive_cmd = yg_sync::local_git_command(mirror);
     archive_cmd
-        // --git-dir, not -C: never let repo discovery climb out of the
-        // mirror path into an enclosing repository.
-        .arg("--git-dir")
-        .arg(mirror)
         // The ^{tree} suffix matters: archiving a commit embeds a pax
         // global header carrying the commit id, which some tar
         // implementations (busybox) extract as a phantom file — the same
         // revision would then index differently across worker images.
         .args(["archive", &format!("{commit}^{{tree}}")])
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .kill_on_drop(true);
+        .stderr(Stdio::piped());
     let mut archive = archive_cmd
         .spawn()
         .context("running git archive (is git installed on this worker?)")?;
@@ -431,13 +497,27 @@ async fn extract_tree_pipeline(
         } else {
             format!(" (git archive: {})", archive_stderr.trim())
         };
-        anyhow::bail!(
+        let message = format!(
             "unpacking the checkout failed: {}{git_said}",
             tar_stderr.trim()
         );
+        if !git_said.is_empty() {
+            // A corrupt object can truncate the archive, causing tar to
+            // fail as well. Preserve the local git failure as its cause.
+            return Err(GitExitError::new(
+                "archive",
+                archive_stderr.trim().to_owned(),
+            ))
+            .context(ArchiveUnpackFailure(message));
+        }
+        anyhow::bail!("{message}");
     }
     if !archive.status.success() {
-        anyhow::bail!("git archive {commit} failed: {}", archive_stderr.trim());
+        return Err(GitExitError::new(
+            "archive",
+            archive_stderr.trim().to_owned(),
+        ))
+        .with_context(|| format!("archiving {commit}"));
     }
     Ok(())
 }
@@ -458,6 +538,117 @@ mod tests {
         .await;
 
         assert!(!available);
+    }
+
+    fn fixture_git(dir: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn corrupt_blob_with_live_commit_marks_mirror_and_next_sync_rebuilds() {
+        let source = tempfile::tempdir().unwrap();
+        let source_path = source.path();
+        fixture_git(source_path, &["init", "--quiet", "-b", "main"]);
+        fixture_git(source_path, &["config", "uploadpack.allowFilter", "true"]);
+        fixture_git(
+            source_path,
+            &["config", "uploadpack.allowAnySHA1InWant", "true"],
+        );
+        std::fs::write(source_path.join("file.txt"), "contents\n").unwrap();
+        fixture_git(source_path, &["add", "file.txt"]);
+        fixture_git(
+            source_path,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.com",
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                "initial",
+            ],
+        );
+        let sha = fixture_git(source_path, &["rev-parse", "HEAD"]);
+        let commit = CommitSha::try_from(sha.as_str()).unwrap();
+        let blob = fixture_git(source_path, &["rev-parse", "HEAD:file.txt"]);
+        let cache = tempfile::tempdir().unwrap();
+        let _guard = yg_sync::lock_mirror(cache.path(), 301, Duration::from_secs(5))
+            .await
+            .unwrap();
+        let mirror = yg_sync::mirror_path(cache.path(), 301);
+        // Use an old-style, full clone to put the blob in a loose file
+        // we can damage without changing the commit or tree objects.
+        fixture_git(
+            cache.path(),
+            &[
+                "clone",
+                "--bare",
+                "--no-hardlinks",
+                source_path.to_str().unwrap(),
+                mirror.to_str().unwrap(),
+            ],
+        );
+        record_hydration_failure(
+            &mirror,
+            &BlobHydrationError::Fetch(anyhow::anyhow!("network unavailable")),
+        )
+        .await;
+        assert!(!yg_sync::mirror_needs_rebuild(&mirror));
+
+        let corrupt = mirror.join("objects").join(&blob[..2]).join(&blob[2..]);
+        assert!(corrupt.is_file());
+        std::fs::write(&corrupt, "not a git object").unwrap();
+        assert!(commit_available(&mirror, &commit).await);
+
+        let checkout = tempfile::tempdir().unwrap();
+        let result = extract_tree(&mirror, &commit, checkout.path()).await;
+        let error = record_local_git_failure(&mirror, result).await.unwrap_err();
+        assert!(error.is::<GitExitError>(), "{error:#}");
+        assert!(yg_sync::mirror_needs_rebuild(&mirror));
+
+        let url = format!("file://{}", source_path.display());
+        let recorder = yg_control::NoopStageRecorder;
+        let rebuilt = yg_sync::GitFetcher::new(cache.path())
+            .sync(301, &url, None, None, &recorder)
+            .await
+            .unwrap();
+        assert_eq!(rebuilt.kind, yg_sync::SyncKind::Cloned);
+        assert!(!yg_sync::mirror_needs_rebuild(&mirror));
+        yg_sync::hydrate_tree_blobs(&mirror, commit.as_str(), None, &recorder)
+            .await
+            .unwrap();
+        extract_tree(&mirror, &commit, checkout.path())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(checkout.path().join("file.txt")).unwrap(),
+            "contents\n"
+        );
+
+        // Inspection can also fail at the parser after git exits zero
+        // (e.g. an object reports an unexpected type). Check the mirror
+        // instead of trusting that either parser or fetch failures imply
+        // corruption. Make a corrupt loose object alongside the pack.
+        let parse_error = BlobHydrationError::Inspect(anyhow::anyhow!("unexpected object type"));
+        record_hydration_failure(&mirror, &parse_error).await;
+        assert!(!yg_sync::mirror_needs_rebuild(&mirror));
+        std::fs::create_dir_all(corrupt.parent().unwrap()).unwrap();
+        std::fs::write(&corrupt, "not a git object").unwrap();
+        record_hydration_failure(&mirror, &parse_error).await;
+        assert!(yg_sync::mirror_needs_rebuild(&mirror));
     }
 
     #[test]

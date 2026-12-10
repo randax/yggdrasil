@@ -6,6 +6,7 @@ upgrades, see [Deployment](DEPLOYMENT.md).
 ## Prerequisites
 
 - Rust (stable — `rust-toolchain.toml` pins the channel and pulls in rustfmt + clippy)
+- Git 2.45 or newer (workers disable implicit promisor fetches)
 - Docker with the compose plugin
 
 ## Dev services
@@ -72,7 +73,7 @@ never connects — cannot report it:
 | `YG_S3_PREFIX` | *(empty)* | Key prefix all objects land under; empty means the bucket root |
 | `YG_SHARD_CACHE` | `./data/shard-cache` | Server-local tier of Shard segments |
 | `YG_SHARD_CACHE_MAX_BYTES` | `10737418240` (10 GiB) | Maximum disk space retained by the server-local Shard cache; positive bytes |
-| `YG_GIT_CACHE` | `./data/git` | Worker-local cache of bare clones |
+| `YG_GIT_CACHE` | `./data/git` | Worker-local cache of bare partial clones (full clones when filtering is unsupported) |
 | `YG_GITHUB_TOKEN` | — (optional) | Forge token for `github.com` Sync |
 | `YG_POLL_INTERVAL` | `300` | Seconds between a repo's default-branch head checks (per-repo override: `repo add --poll-interval`) |
 | `YG_DISCOVERY_INTERVAL` | `3600` | Seconds between connected-forge org discovery reconciliations |
@@ -179,7 +180,11 @@ by `kind` and `stage`, including failed and discarded attempts:
 | `index` | `clone`, `fetch`, `archive`, `history`, `parse`, `resolve`, `segment_build`, `upload`, `publish`, `other` |
 
 All valid stage series are registered at startup. Clone and fetch are separate
-operations; index jobs only use them if they need to repair their local mirror.
+operations. Workers retain bare mirrors and fetch incrementally; new mirrors
+request blobless partial clones (servers without filter support send a full
+clone). Index jobs use clone/fetch to repair missing, stale or damaged mirrors,
+and record the single batch fetching missing current-tree blobs under fetch.
+History and archive disable lazy fetching, so neither performs network I/O.
 `upload` measures Shard publication to object storage; `publish` measures
 control-plane settlement. `other` accounts for everything not explicitly timed,
 including mirror-lock waits. Summing stage `_sum` values for a kind gives its

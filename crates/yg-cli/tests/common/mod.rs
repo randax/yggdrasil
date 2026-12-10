@@ -601,6 +601,11 @@ fn empty_fixture_repo() -> (tempfile::TempDir, std::path::PathBuf, String) {
     // commits demand a signing key; fixtures must not depend on the
     // machine's git config.
     git(&repo, &["config", "commit.gpgsign", "false"]);
+    // file:// speaks upload-pack just like a hosted Forge, but Git
+    // only advertises filtering and serves individual promised objects
+    // when the served repo opts into those capabilities.
+    git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    git(&repo, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
     let url = format!("file://{}", repo.display());
     (root, repo, url)
 }

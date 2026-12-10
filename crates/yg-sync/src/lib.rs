@@ -11,14 +11,17 @@ mod locator;
 mod metrics;
 mod rate;
 mod shutdown;
+mod tree_blobs;
 mod worker;
 
 pub use git::{
-    GitFetcher, MirrorGuard, SyncKind, SyncResult, SyncedCommit, forge_token, lock_mirror,
-    mirror_path, remote_head_commit,
+    GitExitError, GitFetcher, MirrorGuard, SyncKind, SyncResult, SyncedCommit, forge_token,
+    local_git_command, lock_mirror, mark_mirror_for_rebuild, mirror_needs_rebuild, mirror_path,
+    remote_head_commit,
 };
 pub use leased_run::{ControlQueue, JobQueue, LeasedWork, OutcomeTimer, run_leased_job};
 pub use locator::{LocatorError, RepoLocator, UnclassifiedRepoLocator, join_clone_url};
 pub use metrics::Metrics;
 pub use shutdown::{Shutdown, ShutdownCause, ShutdownRequest, ShutdownTrigger, shutdown_channel};
+pub use tree_blobs::{BlobHydrationError, hydrate_tree_blobs};
 pub use worker::{DiscoveryConfig, PollConfig, SyncWorker};
