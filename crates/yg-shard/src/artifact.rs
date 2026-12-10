@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use tokio::task::JoinError;
 
-use crate::{CacheLease, FtsIndex, LeasedPath, open_fts};
+use crate::cache::{CacheLease, LeasedPath};
+use crate::fts::{FtsIndex, open_fts};
 
 /// A local artifact, pinned against eviction until it is read. Readers borrow
 /// the open handle, so it cannot outlive the pin that protects its files.

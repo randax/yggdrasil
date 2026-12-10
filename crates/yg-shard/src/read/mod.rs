@@ -1,3 +1,5 @@
+//! The local Shard cache and artifact retrieval.
+
 mod errors;
 mod eviction;
 mod fts;
@@ -15,9 +17,10 @@ use futures::StreamExt;
 use object_store::{ObjectStore, ObjectStoreExt};
 use sha2::{Digest, Sha256};
 
-use crate::cache::{self, CacheKey, DiskLru, Flights, MemoryLru, Pins};
+use crate::cache::{self, CacheCapacity, CacheKey, DiskLru, Flights, MemoryLru, Pins};
 use crate::digest::digest_file;
-use crate::{CacheCapacity, Manifest, Metrics, metrics};
+use crate::manifest::Manifest;
+use crate::metrics::{self, Metrics};
 use errors::SegmentNeedsManifestRefresh;
 use eviction::remove_eviction_paths;
 

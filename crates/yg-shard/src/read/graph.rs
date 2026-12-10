@@ -1,10 +1,13 @@
+//! Fetching, verifying, and pinning cached graph segments.
+
 use anyhow::Context;
 
 use super::errors::{CacheCapacityUnavailable, SegmentNeedsManifestRefresh, public_segment_error};
 use super::manifest::checked_segment_sha;
 use super::{ShardCache, checksum_from_cache_path};
-use crate::cache::CacheKey;
-use crate::{GRAPH_SEGMENT_FILE, LeasedPath, graph_segment_key, metrics};
+use crate::cache::{CacheKey, LeasedPath};
+use crate::manifest::{GRAPH_SEGMENT_FILE, graph_segment_key};
+use crate::metrics;
 
 impl ShardCache {
     /// Local path of the verified graph segment for a revision, fetching

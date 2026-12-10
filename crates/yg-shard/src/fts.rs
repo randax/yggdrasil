@@ -25,7 +25,7 @@ use tantivy::tokenizer::{
 };
 use tantivy::{Index, IndexReader, IndexWriter, TantivyDocument, Term};
 
-use crate::NodeKind;
+use crate::graph::NodeKind;
 
 /// One searchable node handed to the segment builder: a Symbol (matched by
 /// name) or a File (matched by content). `content` is the file text for a
@@ -844,7 +844,7 @@ mod tests {
         SearchParams, UnaddressableSymbolName, build_fts, code_tokens, guard_query_complexity,
         is_raw_name_addressable, open_fts, search, snippets_for, symbols_named, unpack_fts,
     };
-    use crate::NodeKind;
+    use crate::graph::NodeKind;
 
     #[test]
     fn code_tokenizer_splits_identifiers_and_keeps_long_words() {

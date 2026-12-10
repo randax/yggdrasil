@@ -1,3 +1,5 @@
+//! The Shard graph model, node and edge kinds, and provenance.
+
 use serde::{Deserialize, Serialize};
 
 /// Name of the M0 indexing pass, as recorded in revision ids, manifests,

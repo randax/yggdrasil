@@ -4,7 +4,8 @@
 use std::future::Future;
 use std::time::Duration;
 
-use crate::{ControlPlane, JobKind, LeaseToken, LeasedFetch, LeasedIndex};
+use crate::ControlPlane;
+use crate::jobs::{JobKind, LeaseToken, LeasedFetch, LeasedIndex};
 
 /// A job claimed from the queue under a lease.
 pub trait LeasedJob: Sized + Send + Sync {

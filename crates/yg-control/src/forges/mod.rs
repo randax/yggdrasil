@@ -1,3 +1,5 @@
+//! Forge connections, URL types, and request budgets.
+
 mod budget;
 mod url;
 

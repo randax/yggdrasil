@@ -1,9 +1,13 @@
+//! Job queue types and shared queue operations.
+
 mod fetch;
 mod index;
 
 use anyhow::Context;
 
-use crate::{ControlPlane, ForgeUrl, JobTimer};
+use crate::ControlPlane;
+use crate::forges::ForgeUrl;
+use crate::metrics::JobTimer;
 
 /// Where an unfinished job sits in the queue. Settled jobs are `done` in
 /// storage, which status queries filter out, so it has no variant here.

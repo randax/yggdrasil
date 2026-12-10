@@ -1,10 +1,14 @@
+//! Shard cache eviction and artifact accounting.
+
 use std::sync::Arc;
 
 use anyhow::Context;
 
-use super::{CacheArtifactTooLarge, CacheCapacityUnavailable, ShardCache};
-use crate::cache::{self, CacheKey, DiskLru, MemoryLru, Pins};
-use crate::{CacheCapacity, Manifest, Metrics};
+use super::ShardCache;
+use super::errors::{CacheArtifactTooLarge, CacheCapacityUnavailable};
+use crate::cache::{self, CacheCapacity, CacheKey, DiskLru, MemoryLru, Pins};
+use crate::manifest::Manifest;
+use crate::metrics::Metrics;
 
 impl ShardCache {
     pub(super) async fn record_verified(

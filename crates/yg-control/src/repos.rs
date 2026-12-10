@@ -1,8 +1,13 @@
+//! Repository registration, visibility, and Verb target resolution.
+
 use anyhow::Context;
 
-use crate::discovery::{discovery_state_for, put_rule_newest, rules_for_forge};
-use crate::jobs::enqueue_job_unless_in_flight;
-use crate::{ControlPlane, DiscoveryState, ForgeUrl, InFlightJobState, JobKind, RuleAction};
+use crate::ControlPlane;
+use crate::discovery::{
+    DiscoveryState, RuleAction, discovery_state_for, put_rule_newest, rules_for_forge,
+};
+use crate::forges::ForgeUrl;
+use crate::jobs::{InFlightJobState, JobKind, enqueue_job_unless_in_flight};
 
 /// A repository registration, as `yg admin repo add` hands it over.
 pub struct AddRepo<'a> {

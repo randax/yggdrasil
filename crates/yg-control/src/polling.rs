@@ -1,5 +1,8 @@
-use crate::jobs::enqueue_job_unless_in_flight;
-use crate::{ControlPlane, ForgeUrl, JobKind};
+//! Repository polling, validators, and fetch scheduling.
+
+use crate::ControlPlane;
+use crate::forges::ForgeUrl;
+use crate::jobs::{JobKind, enqueue_job_unless_in_flight};
 
 /// An opaque HTTP entity tag, preserved byte-for-byte for `If-None-Match`.
 #[derive(Debug, Clone, PartialEq, Eq)]

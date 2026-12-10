@@ -1,8 +1,11 @@
+//! Shard manifests, schema versions, and artifact keys.
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{FTS_SEGMENT_FILE, SYNTACTIC_PASS};
+use crate::fts::FTS_SEGMENT_FILE;
+use crate::graph::SYNTACTIC_PASS;
 
 /// Version of the Shard layout (graph tables + manifest shape). Part of
 /// every revision id: bumping it re-indexes the world rather than mixing

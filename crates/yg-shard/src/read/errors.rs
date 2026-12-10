@@ -1,4 +1,7 @@
-use crate::{CacheCapacity, SCHEMA_VERSION};
+//! Typed errors for the Shard cache read path.
+
+use crate::cache::CacheCapacity;
+use crate::manifest::SCHEMA_VERSION;
 
 /// A single cache artifact cannot fit under the configured byte ceiling.
 #[derive(Debug)]

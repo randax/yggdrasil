@@ -1,5 +1,8 @@
+//! Fetch job claims and completion.
+
 use super::{JobKind, LeasedFetch, claim_due_sql, enqueue_job_unless_in_flight, settle_leased_job};
-use crate::{ControlPlane, DiscoveryState};
+use crate::ControlPlane;
+use crate::discovery::DiscoveryState;
 
 impl ControlPlane {
     /// Claim the next due fetch job under a lease. `FOR UPDATE SKIP

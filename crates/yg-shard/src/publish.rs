@@ -1,3 +1,5 @@
+//! Publishing, verifying, and deleting Shards in object storage.
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -6,11 +8,13 @@ use object_store::aws::AmazonS3Builder;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
 use crate::digest::{digest_off_thread, sha256_hex};
-use crate::{
-    Counts, FTS_SEGMENT_FILE, GRAPH_SEGMENT_FILE, Manifest, PreparedShard, SCHEMA_VERSION,
-    SYNTACTIC_PASS, Segment, fts_segment_key, graph_schema, graph_segment_key, manifest_key,
-    syntactic_revision,
+use crate::fts::FTS_SEGMENT_FILE;
+use crate::graph::SYNTACTIC_PASS;
+use crate::manifest::{
+    Counts, GRAPH_SEGMENT_FILE, Manifest, SCHEMA_VERSION, Segment, fts_segment_key,
+    graph_segment_key, manifest_key, syntactic_revision,
 };
+use crate::write::{PreparedShard, read_graph_counts};
 
 /// A Shard that made it to object storage, ready to be recorded in the
 /// control plane. Commit and pass aren't carried: both entry points
@@ -341,30 +345,4 @@ pub async fn publish_shard(
         node_count: counts.nodes,
         edge_count: counts.edges,
     })
-}
-
-/// Node/edge counts of a serialized graph segment, read back from its
-/// bytes — used when another publisher's artifact, not ours, is the one
-/// in storage.
-fn read_graph_counts(bytes: &[u8]) -> anyhow::Result<Counts> {
-    let dir = tempfile::tempdir().context("creating a scratch dir to inspect a graph segment")?;
-    let path = dir.path().join("graph.sqlite");
-    std::fs::write(&path, bytes).context("staging the graph segment for inspection")?;
-    let conn =
-        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let counts = conn.query_row(
-        &format!(
-            "SELECT (SELECT count(*) FROM {}), (SELECT count(*) FROM {})",
-            graph_schema::NODES,
-            graph_schema::EDGES
-        ),
-        [],
-        |row| {
-            Ok(Counts {
-                nodes: row.get(0)?,
-                edges: row.get(1)?,
-            })
-        },
-    )?;
-    Ok(counts)
 }

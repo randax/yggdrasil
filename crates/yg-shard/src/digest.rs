@@ -1,3 +1,5 @@
+//! SHA-256 digests for Shard artifacts.
+
 use anyhow::Context;
 use sha2::{Digest, Sha256};
 

@@ -1,6 +1,9 @@
+//! Index job claims, completion, and reclamation deferral.
+
 use super::{JobKind, LeasedIndex, claim_due_sql, settle_leased_job};
-use crate::shards::{defer_leased_index_for_reclamation, shard_accepts_publication};
-use crate::{ControlPlane, DiscoveryState, ShardRecord, ShardState};
+use crate::ControlPlane;
+use crate::discovery::DiscoveryState;
+use crate::shards::{ShardRecord, ShardState, shard_accepts_publication};
 
 impl ControlPlane {
     /// Claim the next due index job under a lease, same protocol as
@@ -160,4 +163,33 @@ impl ControlPlane {
         tx.commit().await?;
         Ok(true)
     }
+
+    /// Return a leased index job to the queue without recording a
+    /// failure. Used when its deterministic revision is being reclaimed.
+    pub async fn defer_index_for_reclamation(&self, job: &LeasedIndex) -> anyhow::Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        let deferred = defer_leased_index_for_reclamation(&mut tx, job).await?;
+        tx.commit().await?;
+        Ok(deferred)
+    }
+}
+
+const RECLAMATION_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
+
+async fn defer_leased_index_for_reclamation(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    job: &LeasedIndex,
+) -> anyhow::Result<bool> {
+    let deferred = settle_leased_job(tx, job.job_id, &job.lease_token, false).await?;
+    if deferred {
+        sqlx::query(
+            "UPDATE jobs SET run_after = now() + make_interval(secs => $2)
+             WHERE id = $1 AND state = 'queued'",
+        )
+        .bind(job.job_id)
+        .bind(RECLAMATION_RETRY_DELAY.as_secs_f64())
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(deferred)
 }

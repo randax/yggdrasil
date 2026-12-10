@@ -1,8 +1,11 @@
+//! Forge repository discovery and inclusion rules.
+
 use sqlx::{Acquire, PgPool};
 
-use crate::forges::lock_forge_for_update;
-use crate::jobs::enqueue_job_unless_in_flight;
-use crate::{ControlPlane, ForgeUrl, JobKind, RepoVisibility, StoredForgeKind, repo_qualifier};
+use crate::ControlPlane;
+use crate::forges::{ForgeUrl, StoredForgeKind, lock_forge_for_update};
+use crate::jobs::{JobKind, enqueue_job_unless_in_flight};
+use crate::repos::{RepoVisibility, repo_qualifier};
 
 /// Two-key advisory-lock namespace for one complete Forge-org discovery
 /// sweep. The second key is PostgreSQL's stable hash of the bigint org id.
@@ -593,9 +596,8 @@ fn glob_matches(pattern: &str, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DiscoveryState, RepoVisibility, RuleAction, RuleRow, discovery_state_for, glob_matches,
-    };
+    use super::{DiscoveryState, RuleAction, RuleRow, discovery_state_for, glob_matches};
+    use crate::repos::RepoVisibility;
 
     const SYNC_TRACER_MIGRATION: &str = include_str!("../migrations/0002_sync_tracer.sql");
 

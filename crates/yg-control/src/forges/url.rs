@@ -1,3 +1,5 @@
+//! Validated Forge clone and API URLs.
+
 /// A validated absolute URL identifying a Forge clone root or API root.
 ///
 /// Validation uses [`url::Url`], while this value retains the input spelling.

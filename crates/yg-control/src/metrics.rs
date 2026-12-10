@@ -9,7 +9,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::Histogram;
 use prometheus_client::registry::Registry;
 
-use crate::JobKind;
+use crate::jobs::JobKind;
 
 pub const JOB_QUEUE_DEPTH: &str = "yggdrasil_job_queue_depth";
 pub const JOB_CLAIM_LATENCY_SECONDS: &str = "yggdrasil_job_claim_latency_seconds";

@@ -1,10 +1,14 @@
+//! Fetching, validating, and caching Shard manifests.
+
 use std::sync::Arc;
 
 use anyhow::Context;
 use object_store::ObjectStoreExt;
 
 use super::ShardCache;
-use crate::{Manifest, RevisionMissing, SCHEMA_VERSION, SchemaOutdated, manifest_key, metrics};
+use super::errors::{RevisionMissing, SchemaOutdated};
+use crate::manifest::{Manifest, SCHEMA_VERSION, manifest_key};
+use crate::metrics;
 
 impl ShardCache {
     pub(super) fn forget_manifest(&self, repo_id: i64, revision: &str) {

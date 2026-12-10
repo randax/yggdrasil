@@ -1,7 +1,9 @@
+//! Shard records, publication guards, and reclamation.
+
 use sqlx::pool::PoolConnection;
 
-use crate::jobs::{enqueue_job_unless_in_flight, settle_leased_job};
-use crate::{ControlPlane, JobKind, LeasedIndex};
+use crate::ControlPlane;
+use crate::jobs::{JobKind, enqueue_job_unless_in_flight};
 
 /// Exclusive ownership of one Shard revision's object/control-plane
 /// transition. Session advisory locks make the publication critical section
@@ -204,15 +206,6 @@ impl ControlPlane {
         Ok(state)
     }
 
-    /// Return a leased index job to the queue without recording a
-    /// failure. Used when its deterministic revision is being reclaimed.
-    pub async fn defer_index_for_reclamation(&self, job: &LeasedIndex) -> anyhow::Result<bool> {
-        let mut tx = self.pool.begin().await?;
-        let deferred = defer_leased_index_for_reclamation(&mut tx, job).await?;
-        tx.commit().await?;
-        Ok(deferred)
-    }
-
     /// Queue a re-index for every repo whose current Shard's revision
     /// doesn't end with `current_suffix` — the pass+schema suffix every
     /// revision id this binary publishes carries. After a deploy that
@@ -342,26 +335,6 @@ pub const SUPERSEDED_SHARDS_PAST_GRACE_SQL: &str =
 
 pub(super) fn shard_accepts_publication(state: Option<ShardState>) -> bool {
     !matches!(state, Some(ShardState::Reclaiming))
-}
-
-const RECLAMATION_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(30);
-
-pub(super) async fn defer_leased_index_for_reclamation(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    job: &LeasedIndex,
-) -> anyhow::Result<bool> {
-    let deferred = settle_leased_job(tx, job.job_id, &job.lease_token, false).await?;
-    if deferred {
-        sqlx::query(
-            "UPDATE jobs SET run_after = now() + make_interval(secs => $2)
-             WHERE id = $1 AND state = 'queued'",
-        )
-        .bind(job.job_id)
-        .bind(RECLAMATION_RETRY_DELAY.as_secs_f64())
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(deferred)
 }
 
 #[cfg(test)]

@@ -1,10 +1,14 @@
+//! Fetching, verifying, unpacking, and pinning cached full-text segments.
+
 use anyhow::Context;
 
 use super::errors::{CacheCapacityUnavailable, SegmentNeedsManifestRefresh, public_segment_error};
 use super::manifest::checked_segment_sha;
 use super::{ShardCache, checksum_from_cache_path};
-use crate::cache::{self, CacheKey};
-use crate::{FTS_SEGMENT_FILE, LeasedPath, fts, fts_segment_key, metrics};
+use crate::cache::{self, CacheKey, LeasedPath};
+use crate::fts::{self, FTS_SEGMENT_FILE};
+use crate::manifest::fts_segment_key;
+use crate::metrics;
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -278,10 +282,12 @@ impl ShardCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        Counts, Graph, Manifest, Node, NodeKind, SCHEMA_VERSION, SYNTACTIC_PASS, SearchDoc,
-        Segment, manifest_key, syntactic_revision, write_shard,
+    use crate::fts::SearchDoc;
+    use crate::graph::{Graph, Node, NodeKind, SYNTACTIC_PASS};
+    use crate::manifest::{
+        Counts, Manifest, SCHEMA_VERSION, Segment, manifest_key, syntactic_revision,
     };
+    use crate::write::write_shard;
     use object_store::ObjectStoreExt;
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;

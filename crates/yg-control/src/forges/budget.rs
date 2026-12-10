@@ -1,3 +1,5 @@
+//! Shared Forge request budgets and cooldowns.
+
 use crate::ControlPlane;
 
 /// Result of atomically charging the fleet-wide request budget for a Forge.

@@ -1,3 +1,5 @@
+//! Member token types, issuance, and authentication.
+
 use crate::ControlPlane;
 
 /// Longest lifetime accepted for a member token. This keeps the value safely

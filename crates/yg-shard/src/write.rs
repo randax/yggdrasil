@@ -1,13 +1,16 @@
+//! Building Shard segments and reading graph segment counts.
+
 use std::collections::BTreeSet;
 
 use anyhow::Context;
 use object_store::ObjectStore;
 
 use crate::digest::sha256_hex;
-use crate::{
-    Counts, Graph, PublishedShard, SCHEMA_VERSION, SearchDoc, Segment, build_fts, graph_schema,
-    publish_shard,
-};
+use crate::fts::{SearchDoc, build_fts};
+use crate::graph::Graph;
+use crate::graph_schema;
+use crate::manifest::{Counts, SCHEMA_VERSION, Segment};
+use crate::publish::{PublishedShard, publish_shard};
 
 /// Fully built Shard segments ready for object-store publication. Its bytes
 /// stay private so callers cannot publish a partially prepared artifact.
@@ -181,10 +184,36 @@ fn build_graph_sqlite(graph: &Graph) -> anyhow::Result<Vec<u8>> {
     std::fs::read(&path).context("reading the built graph segment")
 }
 
+/// Node/edge counts of a serialized graph segment, read back from its
+/// bytes — used when another publisher's artifact, not ours, is the one
+/// in storage.
+pub(super) fn read_graph_counts(bytes: &[u8]) -> anyhow::Result<Counts> {
+    let dir = tempfile::tempdir().context("creating a scratch dir to inspect a graph segment")?;
+    let path = dir.path().join("graph.sqlite");
+    std::fs::write(&path, bytes).context("staging the graph segment for inspection")?;
+    let conn =
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let counts = conn.query_row(
+        &format!(
+            "SELECT (SELECT count(*) FROM {}), (SELECT count(*) FROM {})",
+            graph_schema::NODES,
+            graph_schema::EDGES
+        ),
+        [],
+        |row| {
+            Ok(Counts {
+                nodes: row.get(0)?,
+                edges: row.get(1)?,
+            })
+        },
+    )?;
+    Ok(counts)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Edge, EdgeKind, Provenance};
+    use crate::graph::{Edge, EdgeKind, Provenance};
 
     fn test_edge(kind: EdgeKind, confidence: f64, location: Option<&str>) -> Edge {
         Edge {
