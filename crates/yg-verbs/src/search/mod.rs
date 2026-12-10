@@ -16,6 +16,9 @@ pub use types::{
     SearchTarget, SearchTargetProvenance, SearchWireResponse, ShardRevision,
 };
 
+/// The `mode` values the `search` tool schema advertises.
+pub const SEARCH_MODE_VALUES: &[&str] = &["lexical", "semantic", "hybrid"];
+
 /// The deepest a search cursor may page and each repository may rank.
 const MAX_SEARCH_WINDOW: usize = 1000;
 
