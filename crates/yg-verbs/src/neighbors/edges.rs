@@ -1,6 +1,6 @@
 //! Incident-edge loading and per-request memoization for traversal.
 
-use std::borrow::Borrow;
+use std::borrow::{Borrow, Cow};
 use std::collections::HashMap;
 
 use anyhow::Context;
@@ -128,30 +128,42 @@ impl<'request> EdgeMemo<'request> {
     }
 
     /// `local`'s edges in either orientation that pass `keep`. A side
-    /// already loaded is filtered in place; any other is streamed through
-    /// `keep` and not retained, so a page of hub nodes doesn't hold their
-    /// every edge in memory to find the few that join the page.
+    /// already loaded is filtered in place and borrowed; any other is
+    /// streamed through `keep` and not retained, so a page of hub nodes
+    /// doesn't hold their every edge in memory to find the few that join
+    /// the page.
     pub(super) fn kept_edges_of(
         &self,
         local: &str,
         keep: impl Fn(&RawEdge) -> bool,
-    ) -> anyhow::Result<Incident<RawEdge>> {
+    ) -> anyhow::Result<Incident<Cow<'_, RawEdge>>> {
         let node = self.loaded.get(local);
         let mut sides = Vec::with_capacity(2);
         for side in [Side::Src, Side::Dst] {
-            let kept = match node.and_then(|node| node.side(side)) {
-                Some(loaded) => SideEdges {
-                    edges: loaded.edges.iter().filter(|e| keep(e)).cloned().collect(),
-                    truncated: loaded.truncated,
-                },
-                None => read_side(self.conn, side, local, self.edge_kinds, &keep)?,
+            let kept: (Vec<Cow<'_, RawEdge>>, bool) = match node.and_then(|node| node.side(side)) {
+                Some(loaded) => (
+                    loaded
+                        .edges
+                        .iter()
+                        .filter(|e| keep(e))
+                        .map(Cow::Borrowed)
+                        .collect(),
+                    loaded.truncated,
+                ),
+                None => {
+                    let read = read_side(self.conn, side, local, self.edge_kinds, &keep)?;
+                    (
+                        read.edges.into_iter().map(Cow::Owned).collect(),
+                        read.truncated,
+                    )
+                }
             };
             sides.push(kept);
         }
         Ok(merge(
             sides
                 .into_iter()
-                .map(|side| (side.edges.into_iter(), side.truncated)),
+                .map(|(edges, truncated)| (edges.into_iter(), truncated)),
         ))
     }
 }

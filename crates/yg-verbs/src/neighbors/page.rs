@@ -1,11 +1,12 @@
 //! Page assembly: which of the window's nodes one page holds, and the edges
 //! that join them to the traversal so far.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use anyhow::Context;
 
-use super::edges::{EdgeMemo, RawEdge, sort_in_response_order};
+use super::edges::{EdgeMemo, Incident, RawEdge, sort_in_response_order};
 use super::traversal::Reached;
 use super::{Direction, GraphEdge};
 use crate::{MAX_NEIGHBORS_EDGES_PER_PAGE, VerbId};
@@ -80,11 +81,11 @@ pub(super) fn assemble_page(
 /// The edges `local` brings to its page: those whose other end the
 /// traversal ranked earlier, its self-loops, and always the edge discovery
 /// reached it by — even when `local`'s own capped incident list missed it.
-fn joining_edges(
-    memo: &EdgeMemo,
-    reached: &HashMap<String, Reached>,
+fn joining_edges<'a>(
+    memo: &'a EdgeMemo,
+    reached: &'a HashMap<String, Reached>,
     local: &str,
-) -> anyhow::Result<super::edges::Incident<RawEdge>> {
+) -> anyhow::Result<Incident<Cow<'a, RawEdge>>> {
     let me = &reached[local];
     let mut joining = memo.kept_edges_of(local, |edge| {
         edge.src == edge.dst
@@ -95,7 +96,7 @@ fn joining_edges(
     if let Some(via) = &me.via
         && !joining.edges.iter().any(|edge| edge.rowid == via.rowid)
     {
-        joining.edges.push(via.clone());
+        joining.edges.push(Cow::Borrowed(via));
         sort_in_response_order(&mut joining.edges);
     }
     Ok(joining)
