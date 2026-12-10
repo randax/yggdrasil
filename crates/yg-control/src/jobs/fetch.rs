@@ -13,7 +13,7 @@ impl ControlPlane {
         &self,
         lease: std::time::Duration,
     ) -> anyhow::Result<Option<LeasedFetch>> {
-        // AssertSqlSafe: assembled from string constants in this file,
+        // AssertSqlSafe: assembled by `claim_due_sql` from string constants,
         // no external input.
         let sql = sqlx::AssertSqlSafe(claim_due_sql(
             JobKind::Fetch,

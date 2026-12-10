@@ -8,13 +8,13 @@ use object_store::aws::AmazonS3Builder;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
 use crate::digest::{digest_off_thread, sha256_hex};
-use crate::fts::FTS_SEGMENT_FILE;
-use crate::graph::SYNTACTIC_PASS;
+use crate::fts::{FTS_SEGMENT_FILE, SearchDoc};
+use crate::graph::{Graph, SYNTACTIC_PASS};
 use crate::manifest::{
     Counts, GRAPH_SEGMENT_FILE, Manifest, SCHEMA_VERSION, Segment, fts_segment_key,
     graph_segment_key, manifest_key, syntactic_revision,
 };
-use crate::write::{PreparedShard, read_graph_counts};
+use crate::write::{PreparedShard, prepare_shard, read_graph_counts};
 
 /// A Shard that made it to object storage, ready to be recorded in the
 /// control plane. Commit and pass aren't carried: both entry points
@@ -345,4 +345,18 @@ pub async fn publish_shard(
         node_count: counts.nodes,
         edge_count: counts.edges,
     })
+}
+
+/// Build and publish a syntactic-pass Shard. Callers that serialize only the
+/// publication phase should use [`prepare_shard`] before taking their fence,
+/// then call [`publish_shard`] while it is held.
+pub async fn write_shard(
+    store: &dyn ObjectStore,
+    repo_id: i64,
+    commit: &str,
+    graph: Graph,
+    search_docs: Vec<SearchDoc>,
+) -> anyhow::Result<PublishedShard> {
+    let prepared = prepare_shard(graph, search_docs).await?;
+    publish_shard(store, repo_id, commit, prepared).await
 }

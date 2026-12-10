@@ -36,9 +36,9 @@ pub use manifest::{
 };
 pub use publish::{
     ObjectStoreConfig, PublishedShard, delete_shard, probe_object_store, publish_shard,
-    published_shard,
+    published_shard, write_shard,
 };
 pub use read::{
     CacheArtifactTooLarge, CacheCapacityUnavailable, RevisionMissing, SchemaOutdated, ShardCache,
 };
-pub use write::{PreparedShard, prepare_shard, write_shard};
+pub use write::{PreparedShard, prepare_shard};

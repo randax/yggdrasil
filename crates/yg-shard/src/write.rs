@@ -3,14 +3,12 @@
 use std::collections::BTreeSet;
 
 use anyhow::Context;
-use object_store::ObjectStore;
 
 use crate::digest::sha256_hex;
 use crate::fts::{SearchDoc, build_fts};
 use crate::graph::Graph;
 use crate::graph_schema;
 use crate::manifest::{Counts, SCHEMA_VERSION, Segment};
-use crate::publish::{PublishedShard, publish_shard};
 
 /// Fully built Shard segments ready for object-store publication. Its bytes
 /// stay private so callers cannot publish a partially prepared artifact.
@@ -78,20 +76,6 @@ fn deduplicate_identical_edges(graph: &mut Graph) {
             edge.location.clone(),
         ))
     });
-}
-
-/// Build and publish a syntactic-pass Shard. Callers that serialize only the
-/// publication phase should use [`prepare_shard`] before taking their fence,
-/// then call [`publish_shard`] while it is held.
-pub async fn write_shard(
-    store: &dyn ObjectStore,
-    repo_id: i64,
-    commit: &str,
-    graph: Graph,
-    search_docs: Vec<SearchDoc>,
-) -> anyhow::Result<PublishedShard> {
-    let prepared = prepare_shard(graph, search_docs).await?;
-    publish_shard(store, repo_id, commit, prepared).await
 }
 
 /// Serialize a graph into a single-file SQLite database (SQLite as

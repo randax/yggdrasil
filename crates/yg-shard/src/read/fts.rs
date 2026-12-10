@@ -287,7 +287,7 @@ mod tests {
     use crate::manifest::{
         Counts, Manifest, SCHEMA_VERSION, Segment, manifest_key, syntactic_revision,
     };
-    use crate::write::write_shard;
+    use crate::publish::write_shard;
     use object_store::ObjectStoreExt;
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
