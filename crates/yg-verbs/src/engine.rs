@@ -218,7 +218,8 @@ pub struct NeighborsResponse {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
     /// Whether the traversal stopped at the server's traversal budget,
-    /// so nodes past the last one returned are missing.
+    /// so nodes past the last one reached may be missing; callers must OR
+    /// this flag across pages.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub traversal_budget_exhausted: bool,
 }

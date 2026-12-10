@@ -3,7 +3,7 @@
 
 mod edges;
 mod options;
-mod page_edges;
+mod page;
 mod traversal;
 
 use anyhow::Context;
@@ -14,7 +14,7 @@ use crate::{NodeView, ResponseNodeKind, VerbId};
 
 use edges::EdgeMemo;
 pub use options::{Direction, NeighborsOptions};
-use page_edges::page_edges;
+use page::assemble_page;
 use traversal::discover;
 
 /// An edge as Verb responses carry it: endpoints in external form, plus
@@ -51,8 +51,10 @@ pub struct NeighborsPage {
     /// callers must OR this flag across pages.
     pub truncated: bool,
     /// Whether discovery stopped at [`crate::MAX_TRAVERSAL_EDGES`], so
-    /// nodes past the last one reached are missing. Set on every page
-    /// whose read reached the cut, the final page always included.
+    /// nodes past the last one reached may be missing. Set on every page
+    /// whose read reached the cut, the final page always included: a page
+    /// whose window filled before then can't know, so callers must OR this
+    /// flag across pages too.
     pub traversal_budget_exhausted: bool,
     #[serde(skip)]
     pub next: Option<(u32, String)>,
@@ -105,7 +107,7 @@ pub fn neighbors(
     // Edge assembly reads at most one capped incident list per window node,
     // whether or not discovery ran out of budget: a node returned without
     // the edges that join it is useless to the caller.
-    let joining = page_edges(
+    let assembled = assemble_page(
         id,
         &mut memo,
         &discovery.reached,
@@ -113,15 +115,15 @@ pub fn neighbors(
         (start == 0).then_some(local.as_str()),
         options.direction,
     )?;
-    let page = &window[..joining.nodes];
+    let page = &window[..assembled.nodes];
     let next = if start + page.len() < order.len() {
         page.last()
             .map(|(depth, external, _)| (*depth, external.clone()))
     } else {
         None
     };
-    let truncated = discovery.truncated || joining.truncated;
-    let edges = joining.edges;
+    let truncated = discovery.truncated || assembled.truncated;
+    let edges = assembled.edges;
 
     let nodes = node_views(conn, page)?;
     Ok(Some(NeighborsPage {
@@ -303,53 +305,69 @@ mod tests {
         .unwrap();
     }
 
-    /// The hub (`file:hub.rs`) with `wide` edges on one side, stored first
-    /// so they own the lowest rowids, and 12 on the other.
+    /// The hub (`file:hub.rs`) with more edges than the per-node cap on its
+    /// `wide` side, stored first so they own the lowest rowids, and 12 on
+    /// the other.
     fn lopsided_hub(wide: Direction) -> rusqlite::Connection {
         let conn = graph_connection(1, false);
-        let link = |near: &str| match wide {
-            Direction::Out => insert_calls(&conn, "file:hub.rs", near),
-            _ => insert_calls(&conn, near, "file:hub.rs"),
+        let wide_out = match wide {
+            Direction::Out => true,
+            Direction::In => false,
+            Direction::Both => panic!("a lopsided hub has one wide side"),
+        };
+        let link = |far: &str, out: bool| {
+            insert_symbol(&conn, far);
+            if out {
+                insert_calls(&conn, "file:hub.rs", far);
+            } else {
+                insert_calls(&conn, far, "file:hub.rs");
+            }
         };
         for ordinal in 0..MAX_NEIGHBORS_EDGES_PER_NODE + 5 {
-            let wide_end = format!("sym:hub.rs#wide{ordinal:04}");
-            insert_symbol(&conn, &wide_end);
-            link(&wide_end);
+            link(&format!("sym:hub.rs#wide{ordinal:04}"), wide_out);
         }
         for ordinal in 0..12 {
-            let narrow_end = format!("sym:hub.rs#narrow{ordinal:02}");
-            insert_symbol(&conn, &narrow_end);
-            match wide {
-                Direction::Out => insert_calls(&conn, &narrow_end, "file:hub.rs"),
-                _ => insert_calls(&conn, "file:hub.rs", &narrow_end),
-            }
+            link(&format!("sym:hub.rs#narrow{ordinal:02}"), !wide_out);
         }
         conn
     }
 
-    fn narrow_ids(page: &NeighborsPage) -> Vec<String> {
+    fn node_ids(page: &NeighborsPage) -> Vec<String> {
         page.nodes.iter().map(|node| node.id.to_string()).collect()
     }
 
-    /// The hub (`file:hub.rs`) calls `mids` Symbols, each of which calls
-    /// `fanout` leaves of its own: a three-level tree whose second level
-    /// alone holds more edges than [`MAX_TRAVERSAL_EDGES`].
-    fn hub_tree(mids: usize, fanout: usize) -> rusqlite::Connection {
-        assert!(mids * (fanout + 1) > MAX_TRAVERSAL_EDGES);
+    /// A tree under the hub (`file:hub.rs`): each node at depth `d` calls
+    /// `fanouts[d]` children of its own. Expanding its second level exhausts
+    /// [`MAX_TRAVERSAL_EDGES`] partway through, so a depth-3 traversal
+    /// returns some depth-3 nodes and then stops.
+    fn hub_tree(fanouts: [usize; 3]) -> rusqlite::Connection {
+        let [first, second, third] = fanouts;
+        let before_third = first + first * (second + 1);
+        assert!(before_third < MAX_TRAVERSAL_EDGES);
+        assert!(before_third + first * second * (third + 1) > MAX_TRAVERSAL_EDGES);
         let mut conn = graph_connection(1, false);
         let tx = conn.transaction().unwrap();
-        for mid in 0..mids {
-            let mid_id = format!("sym:hub.rs#mid{mid:03}");
-            insert_symbol(&tx, &mid_id);
-            insert_calls(&tx, "file:hub.rs", &mid_id);
-            for leaf in 0..fanout {
-                let leaf_id = format!("sym:hub.rs#mid{mid:03}.leaf{leaf:03}");
-                insert_symbol(&tx, &leaf_id);
-                insert_calls(&tx, &mid_id, &leaf_id);
+        // (node, the prefix its children's ids extend)
+        let mut level = vec![("file:hub.rs".to_string(), "sym:hub.rs#n".to_string())];
+        for fanout in fanouts {
+            let mut next = Vec::new();
+            for (parent, prefix) in &level {
+                for child in 0..fanout {
+                    let id = format!("{prefix}{child:02}");
+                    insert_symbol(&tx, &id);
+                    insert_calls(&tx, parent, &id);
+                    next.push((id.clone(), format!("{id}.")));
+                }
             }
+            level = next;
         }
         tx.commit().unwrap();
         conn
+    }
+
+    /// How deep in [`hub_tree`] a node id sits.
+    fn tree_depth(id: &str) -> usize {
+        id.rsplit('#').next().unwrap().matches('.').count() + 1
     }
 
     /// Every page of one traversal, read by following each page's `next`.
@@ -377,7 +395,7 @@ mod tests {
 
     /// The concatenated pages of one traversal: node ids, then edges.
     fn concatenated(pages: &[NeighborsPage]) -> (Vec<String>, Vec<String>) {
-        let nodes = pages.iter().flat_map(narrow_ids).collect();
+        let nodes = pages.iter().flat_map(node_ids).collect();
         let edges = pages
             .iter()
             .flat_map(|page| &page.edges)
@@ -418,7 +436,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            narrow_ids(&page),
+            node_ids(&page),
             ["sym:github.com/acme/widgets:hub.rs#popular"]
         );
         assert_eq!(page.edges.len(), 1);
@@ -429,7 +447,7 @@ mod tests {
     #[test]
     fn page_size_only_splits_one_stable_traversal() {
         let complete = graph_connection(143, true);
-        let tree = hub_tree(120, 100);
+        let tree = hub_tree([30, 30, 20]);
         for (conn, depth) in [(&complete, 1), (&tree, 3)] {
             let read = |limit| {
                 concatenated(&drain(
@@ -450,7 +468,7 @@ mod tests {
 
     #[test]
     fn deep_hub_traversal_past_the_budget_returns_an_edge_for_every_node() {
-        let conn = hub_tree(120, 100);
+        let conn = hub_tree([30, 30, 20]);
         let pages = drain(
             &conn,
             &NeighborsOptions {
@@ -461,6 +479,13 @@ mod tests {
         );
 
         assert!(pages.len() > 1, "the reached tree spans several pages");
+        assert!(
+            pages
+                .iter()
+                .flat_map(node_ids)
+                .any(|id| tree_depth(&id) == 3),
+            "the budget runs out among depth-3 nodes"
+        );
         for page in &pages {
             for node in &page.nodes {
                 assert!(
@@ -477,14 +502,20 @@ mod tests {
         assert!(last.traversal_budget_exhausted, "the cut is stated");
     }
 
-    #[test]
-    fn inbound_traversal_returns_every_caller_of_a_hub_with_capped_out_degree() {
-        let conn = lopsided_hub(Direction::Out);
+    /// Reading a lopsided hub's narrow side returns every narrow neighbor,
+    /// each joined by its edge to the hub, with nothing marked missing.
+    fn assert_narrow_side_is_complete(direction: Direction) {
+        let (wide, hub_end): (_, fn(&GraphEdge) -> &VerbId) = match direction {
+            Direction::In => (Direction::Out, |edge| &edge.dst),
+            Direction::Out => (Direction::In, |edge| &edge.src),
+            Direction::Both => panic!("a narrow side is one direction"),
+        };
+        let conn = lopsided_hub(wide);
         let page = neighbors(
             &conn,
             &hub_id(),
             &NeighborsOptions {
-                direction: Direction::In,
+                direction,
                 limit: MAX_NEIGHBORS_LIMIT,
                 ..NeighborsOptions::default()
             },
@@ -495,35 +526,21 @@ mod tests {
         let expected: Vec<String> = (0..12)
             .map(|n| format!("sym:github.com/acme/widgets:hub.rs#narrow{n:02}"))
             .collect();
-        assert_eq!(narrow_ids(&page), expected);
+        assert_eq!(node_ids(&page), expected);
         assert_eq!(page.edges.len(), 12);
-        assert!(page.edges.iter().all(|edge| edge.dst == hub_id()));
+        assert!(page.edges.iter().all(|edge| *hub_end(edge) == hub_id()));
         assert!(!page.truncated);
         assert!(!page.traversal_budget_exhausted);
     }
 
     #[test]
-    fn outbound_traversal_returns_every_callee_of_a_hub_with_capped_in_degree() {
-        let conn = lopsided_hub(Direction::In);
-        let page = neighbors(
-            &conn,
-            &hub_id(),
-            &NeighborsOptions {
-                direction: Direction::Out,
-                limit: MAX_NEIGHBORS_LIMIT,
-                ..NeighborsOptions::default()
-            },
-        )
-        .unwrap()
-        .unwrap();
+    fn inbound_traversal_returns_every_caller_of_a_hub_with_capped_out_degree() {
+        assert_narrow_side_is_complete(Direction::In);
+    }
 
-        let expected: Vec<String> = (0..12)
-            .map(|n| format!("sym:github.com/acme/widgets:hub.rs#narrow{n:02}"))
-            .collect();
-        assert_eq!(narrow_ids(&page), expected);
-        assert_eq!(page.edges.len(), 12);
-        assert!(page.edges.iter().all(|edge| edge.src == hub_id()));
-        assert!(!page.truncated);
+    #[test]
+    fn outbound_traversal_returns_every_callee_of_a_hub_with_capped_in_degree() {
+        assert_narrow_side_is_complete(Direction::Out);
     }
 
     #[test]
@@ -540,7 +557,7 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        let ids = narrow_ids(&page);
+        let ids = node_ids(&page);
         let callers = ids.iter().filter(|id| id.contains("#narrow")).count();
         assert_eq!(callers, 12, "every caller survives the out-side cap");
         assert!(page.truncated, "the out side held more than the cap");

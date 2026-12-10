@@ -34,7 +34,7 @@ pub(super) struct Reached {
 /// Breadth-first over the filtered edges from `local`, recomputed per page:
 /// the Shard is immutable, so the traversal is deterministic and a page is
 /// just a window into it. Each node's incident edges are queried at most
-/// once per request (the memo also serves the page-edge phase); levels past
+/// once per request (the memo also serves page assembly); levels past
 /// the page's window are never expanded — deeper nodes can only sort after
 /// it.
 pub(super) fn discover(
@@ -63,8 +63,9 @@ pub(super) fn discover(
                 let far = edge.other_end(near);
                 if !reached.contains_key(far) {
                     let via = Some(edge.clone());
-                    // Ranked below, once the level is sorted.
-                    reached.insert(far.to_string(), Reached { rank: 0, via });
+                    // Placeholder rank, set below once the level is sorted.
+                    let rank = usize::MAX;
+                    reached.insert(far.to_string(), Reached { rank, via });
                     discovered.push((id.qualify(far), far.to_string()));
                 }
             }

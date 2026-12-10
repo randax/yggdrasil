@@ -1,5 +1,6 @@
 //! Incident-edge loading and per-request memoization for traversal.
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 
 use anyhow::Context;
@@ -12,7 +13,7 @@ use crate::MAX_NEIGHBORS_EDGES_PER_NODE;
 
 /// The endpoint a node occupies on the edges of one indexed side: its
 /// out-edges hold it at `src`, its in-edges at `dst`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy)]
 enum Side {
     Src,
     Dst,
@@ -36,26 +37,51 @@ impl Side {
     }
 }
 
-/// One side of one node's edges, capped at [`MAX_NEIGHBORS_EDGES_PER_NODE`].
+/// One side of one node's edges, capped at [`MAX_NEIGHBORS_EDGES_PER_NODE`]
+/// and in response order.
 struct SideEdges {
     edges: Vec<RawEdge>,
+    /// Whether the side held more than the cap.
     truncated: bool,
 }
 
-/// A node's edges in the requested direction, deterministically ordered.
-pub(super) struct Incident<'memo> {
-    pub(super) edges: Vec<&'memo RawEdge>,
+/// The sides of one node loaded so far.
+#[derive(Default)]
+struct NodeSides {
+    src: Option<SideEdges>,
+    dst: Option<SideEdges>,
+}
+
+impl NodeSides {
+    fn side(&self, side: Side) -> Option<&SideEdges> {
+        match side {
+            Side::Src => self.src.as_ref(),
+            Side::Dst => self.dst.as_ref(),
+        }
+    }
+
+    fn side_mut(&mut self, side: Side) -> &mut Option<SideEdges> {
+        match side {
+            Side::Src => &mut self.src,
+            Side::Dst => &mut self.dst,
+        }
+    }
+}
+
+/// A node's edges in the requested direction, in response order.
+pub(super) struct Incident<E> {
+    pub(super) edges: Vec<E>,
     /// Whether a requested side held more than the per-node cap.
     pub(super) truncated: bool,
 }
 
 /// Per-request cache of incident edges, by node and side: discovery and
-/// the page-edge phase ask about overlapping nodes, and the Shard is
-/// immutable for the duration. The kind filter is fixed per request.
+/// the page phase ask about overlapping nodes, and the Shard is immutable
+/// for the duration. The kind filter is fixed per request.
 pub(super) struct EdgeMemo<'request> {
     conn: &'request rusqlite::Connection,
     edge_kinds: Option<&'request [String]>,
-    loaded: HashMap<(String, Side), SideEdges>,
+    loaded: HashMap<String, NodeSides>,
 }
 
 impl<'request> EdgeMemo<'request> {
@@ -70,45 +96,103 @@ impl<'request> EdgeMemo<'request> {
         }
     }
 
-    /// `local`'s kind-filtered edges in `direction`. The per-node cap
-    /// applies to each side after both filters, so a hub's thousands of
-    /// out-edges never crowd out its in-edges.
+    /// `local`'s kind-filtered edges in `direction`, loaded and kept for
+    /// the rest of the request. The per-node cap applies to each side after
+    /// both filters, so a hub's thousands of out-edges never crowd out its
+    /// in-edges.
     pub(super) fn edges_of(
         &mut self,
         local: &str,
         direction: Direction,
-    ) -> anyhow::Result<Incident<'_>> {
+    ) -> anyhow::Result<Incident<&RawEdge>> {
         let sides = Side::of(direction);
+        if !self.loaded.contains_key(local) {
+            self.loaded.insert(local.to_string(), NodeSides::default());
+        }
+        let node = self.loaded.get_mut(local).expect("just inserted");
         for &side in sides {
-            let key = (local.to_string(), side);
-            if !self.loaded.contains_key(&key) {
-                let loaded = side_edges(self.conn, side, local, self.edge_kinds)?;
-                self.loaded.insert(key, loaded);
+            let slot = node.side_mut(side);
+            if slot.is_none() {
+                *slot = Some(read_side(self.conn, side, local, self.edge_kinds, |_| {
+                    true
+                })?);
             }
         }
-        let mut edges = Vec::new();
-        let mut truncated = false;
-        for &side in sides {
-            let loaded = &self.loaded[&(local.to_string(), side)];
-            truncated |= loaded.truncated;
-            edges.extend(&loaded.edges);
+        let node = &self.loaded[local];
+        let loaded = sides
+            .iter()
+            .map(|&side| node.side(side).expect("loaded above"));
+        Ok(merge(
+            loaded.map(|side| (side.edges.iter(), side.truncated)),
+        ))
+    }
+
+    /// `local`'s edges in either orientation that pass `keep`. A side
+    /// already loaded is filtered in place; any other is streamed through
+    /// `keep` and not retained, so a page of hub nodes doesn't hold their
+    /// every edge in memory to find the few that join the page.
+    pub(super) fn kept_edges_of(
+        &self,
+        local: &str,
+        keep: impl Fn(&RawEdge) -> bool,
+    ) -> anyhow::Result<Incident<RawEdge>> {
+        let node = self.loaded.get(local);
+        let mut sides = Vec::with_capacity(2);
+        for side in [Side::Src, Side::Dst] {
+            let kept = match node.and_then(|node| node.side(side)) {
+                Some(loaded) => SideEdges {
+                    edges: loaded.edges.iter().filter(|e| keep(e)).cloned().collect(),
+                    truncated: loaded.truncated,
+                },
+                None => read_side(self.conn, side, local, self.edge_kinds, &keep)?,
+            };
+            sides.push(kept);
         }
-        // A self-loop sits on both sides.
-        edges.sort_by(|left, right| left.order_key().cmp(&right.order_key()));
-        edges.dedup_by_key(|edge| edge.rowid);
-        Ok(Incident { edges, truncated })
+        Ok(merge(
+            sides
+                .into_iter()
+                .map(|side| (side.edges.into_iter(), side.truncated)),
+        ))
     }
 }
 
-/// Load one indexed side of a node's edges, keeping the first
-/// [`MAX_NEIGHBORS_EDGES_PER_NODE`] by rowid. Within a fixed indexed
-/// endpoint SQLite stores entries by rowid, so the read stops after cap + 1
-/// matching rows instead of sorting every incident edge.
-fn side_edges(
+/// Join sides already in response order. A self-loop sits on both sides
+/// and is kept once.
+fn merge<E: Borrow<RawEdge>>(
+    sides: impl Iterator<Item = (impl Iterator<Item = E>, bool)>,
+) -> Incident<E> {
+    let mut edges = Vec::new();
+    let mut truncated = false;
+    for (side, side_truncated) in sides {
+        edges.extend(side);
+        truncated |= side_truncated;
+    }
+    // Stable sort finds the sorted runs, so joining two sides is a merge.
+    sort_in_response_order(&mut edges);
+    edges.dedup_by_key(|edge| Borrow::<RawEdge>::borrow(edge).rowid);
+    Incident { edges, truncated }
+}
+
+/// The order one node's edges are returned in; the rowid breaks ties
+/// between edges that differ only in fields not compared.
+pub(super) fn sort_in_response_order<E: Borrow<RawEdge>>(edges: &mut [E]) {
+    edges.sort_by(|left, right| {
+        let (left, right): (&RawEdge, &RawEdge) = (left.borrow(), right.borrow());
+        left.order_key().cmp(&right.order_key())
+    });
+}
+
+/// Read one indexed side of a node's edges, capped at the first
+/// [`MAX_NEIGHBORS_EDGES_PER_NODE`] by rowid, keeping those that pass
+/// `keep`. Within a fixed indexed endpoint SQLite stores entries by rowid,
+/// so the read stops after cap + 1 matching rows instead of sorting every
+/// incident edge.
+fn read_side(
     conn: &rusqlite::Connection,
     side: Side,
     local: &str,
     edge_kinds: Option<&[String]>,
+    keep: impl Fn(&RawEdge) -> bool,
 ) -> anyhow::Result<SideEdges> {
     let mut params: Vec<&dyn rusqlite::ToSql> = vec![&local as &dyn rusqlite::ToSql];
     let kind_filter = match edge_kinds {
@@ -132,23 +216,35 @@ fn side_edges(
          WHERE {end} = ?{kind_filter}
          ORDER BY rowid LIMIT ?"
     ))?;
-    let mut edges = stmt
-        .query_map(rusqlite::params_from_iter(params), |row| {
-            Ok(RawEdge {
-                rowid: row.get(0)?,
-                src: row.get(1)?,
-                dst: row.get(2)?,
-                kind: row.get(3)?,
-                provenance: row.get(4)?,
-                confidence: row.get(5)?,
-                location: row.get(6)?,
-            })
-        })?
-        .collect::<Result<Vec<_>, _>>()
-        .context("reading one indexed side of a node's edges")?;
-    let truncated = edges.len() > MAX_NEIGHBORS_EDGES_PER_NODE;
-    edges.truncate(MAX_NEIGHBORS_EDGES_PER_NODE);
-    Ok(SideEdges { edges, truncated })
+    let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
+    let mut edges = Vec::new();
+    let mut read = 0;
+    while let Some(row) = rows
+        .next()
+        .context("reading one indexed side of a node's edges")?
+    {
+        read += 1;
+        if read > MAX_NEIGHBORS_EDGES_PER_NODE {
+            break;
+        }
+        let edge = RawEdge {
+            rowid: row.get(0)?,
+            src: row.get(1)?,
+            dst: row.get(2)?,
+            kind: row.get(3)?,
+            provenance: row.get(4)?,
+            confidence: row.get(5)?,
+            location: row.get(6)?,
+        };
+        if keep(&edge) {
+            edges.push(edge);
+        }
+    }
+    sort_in_response_order(&mut edges);
+    Ok(SideEdges {
+        edges,
+        truncated: read > MAX_NEIGHBORS_EDGES_PER_NODE,
+    })
 }
 
 /// An edge as the Shard stores it: repo-relative endpoint ids.
@@ -174,9 +270,7 @@ impl RawEdge {
         }
     }
 
-    /// The response order of one node's edges; the rowid breaks ties
-    /// between edges that differ only in fields not listed.
-    pub(super) fn order_key(&self) -> (&str, &str, &str, Option<&str>, i64) {
+    fn order_key(&self) -> (&str, &str, &str, Option<&str>, i64) {
         (
             &self.src,
             &self.dst,

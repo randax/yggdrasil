@@ -822,7 +822,7 @@ async fn neighbors(
     }
     if body.traversal_budget_exhausted {
         eprintln!(
-            "warning: traversal stopped at the server's traversal budget; deeper nodes are missing"
+            "warning: traversal stopped at the server's traversal budget; more nodes may be missing"
         );
     }
     if body.nodes.is_empty() {

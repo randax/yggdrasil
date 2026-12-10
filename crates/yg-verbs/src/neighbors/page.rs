@@ -5,16 +5,16 @@ use std::collections::HashMap;
 
 use anyhow::Context;
 
-use super::edges::{EdgeMemo, RawEdge};
+use super::edges::{EdgeMemo, RawEdge, sort_in_response_order};
 use super::traversal::Reached;
 use super::{Direction, GraphEdge};
 use crate::{MAX_NEIGHBORS_EDGES_PER_PAGE, VerbId};
 
-/// One page: a prefix of the window's nodes and their joining edges.
-pub(super) struct PageEdges {
-    pub(super) edges: Vec<GraphEdge>,
+/// One assembled page: a prefix of the window's nodes and their edges.
+pub(super) struct AssembledPage {
     /// How many of the window's nodes the page holds.
     pub(super) nodes: usize,
+    pub(super) edges: Vec<GraphEdge>,
     /// Whether a per-node cap was hit while reading the page's nodes.
     /// Conservative: the cap may only have dropped edges that would not
     /// have joined this page.
@@ -37,14 +37,14 @@ pub(super) struct PageEdges {
 /// [`MAX_NEIGHBORS_EDGES_PER_PAGE`] (it always takes at least one). Which
 /// edges a node brings never depends on the page it lands on, so `limit`
 /// only splits one traversal into pages.
-pub(super) fn page_edges(
+pub(super) fn assemble_page(
     id: &VerbId,
     memo: &mut EdgeMemo,
     reached: &HashMap<String, Reached>,
     window: &[(u32, String, String)],
     origin_on_page: Option<&str>,
     direction: Direction,
-) -> anyhow::Result<PageEdges> {
+) -> anyhow::Result<AssembledPage> {
     let mut truncated = false;
     let mut edges = Vec::new();
     if let Some(local) = origin_on_page {
@@ -60,38 +60,45 @@ pub(super) fn page_edges(
     }
     let mut nodes = 0;
     for (_, _, local) in window {
-        let me = &reached[local];
-        let incident = memo.edges_of(local, Direction::Both)?;
-        let mut joining: Vec<&RawEdge> = incident
-            .edges
-            .into_iter()
-            .filter(|edge| {
-                edge.src == edge.dst
-                    || reached
-                        .get(edge.other_end(local))
-                        .is_some_and(|far| far.rank < me.rank)
-            })
-            .collect();
-        if let Some(via) = &me.via
-            && !joining.iter().any(|edge| edge.rowid == via.rowid)
-        {
-            joining.push(via);
-            joining.sort_by(|left, right| left.order_key().cmp(&right.order_key()));
-        }
-        if nodes > 0 && edges.len() + joining.len() > MAX_NEIGHBORS_EDGES_PER_PAGE {
+        let joining = joining_edges(memo, reached, local)?;
+        if nodes > 0 && edges.len() + joining.edges.len() > MAX_NEIGHBORS_EDGES_PER_PAGE {
             break;
         }
-        truncated |= incident.truncated;
-        for edge in joining {
+        truncated |= joining.truncated;
+        for edge in &joining.edges {
             edges.push(graph_edge(id, edge)?);
         }
         nodes += 1;
     }
-    Ok(PageEdges {
-        edges,
+    Ok(AssembledPage {
         nodes,
+        edges,
         truncated,
     })
+}
+
+/// The edges `local` brings to its page: those whose other end the
+/// traversal ranked earlier, its self-loops, and always the edge discovery
+/// reached it by — even when `local`'s own capped incident list missed it.
+fn joining_edges(
+    memo: &EdgeMemo,
+    reached: &HashMap<String, Reached>,
+    local: &str,
+) -> anyhow::Result<super::edges::Incident<RawEdge>> {
+    let me = &reached[local];
+    let mut joining = memo.kept_edges_of(local, |edge| {
+        edge.src == edge.dst
+            || reached
+                .get(edge.other_end(local))
+                .is_some_and(|far| far.rank < me.rank)
+    })?;
+    if let Some(via) = &me.via
+        && !joining.edges.iter().any(|edge| edge.rowid == via.rowid)
+    {
+        joining.edges.push(via.clone());
+        sort_in_response_order(&mut joining.edges);
+    }
+    Ok(joining)
 }
 
 /// A stored edge in response form: endpoints qualified to external ids.
