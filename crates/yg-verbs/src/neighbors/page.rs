@@ -93,10 +93,10 @@ fn joining_edges<'a>(
                 .get(edge.other_end(local))
                 .is_some_and(|far| far.rank < me.rank)
     })?;
-    if let Some(via) = &me.via
-        && !joining.edges.iter().any(|edge| edge.rowid == via.rowid)
+    if let Some(via) = me.via
+        && !joining.edges.iter().any(|edge| edge.rowid == via)
     {
-        joining.edges.push(Cow::Borrowed(via));
+        joining.edges.push(Cow::Owned(memo.edge(via)?));
         sort_in_response_order(&mut joining.edges);
     }
     Ok(joining)

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use super::NeighborsOptions;
-use super::edges::{EdgeMemo, RawEdge};
+use super::edges::EdgeMemo;
 use crate::{MAX_TRAVERSAL_EDGES, VerbId};
 
 /// The nodes one traversal reached, as far as the requested page needs.
@@ -28,7 +28,7 @@ pub(super) struct Reached {
     /// The first edge discovery crossed to reach it (`None` for the
     /// origin): it joins the node to an earlier one, so the node is never
     /// returned without an edge, even when its own incident list is capped.
-    pub(super) via: Option<RawEdge>,
+    pub(super) via: Option<i64>,
 }
 
 /// Breadth-first over the filtered edges from `local`, recomputed per page:
@@ -62,7 +62,7 @@ pub(super) fn discover(
                 edges_examined += 1;
                 let far = edge.other_end(near);
                 if !reached.contains_key(far) {
-                    let via = Some(edge.clone());
+                    let via = Some(edge.rowid);
                     // Placeholder rank, set below once the level is sorted.
                     let rank = usize::MAX;
                     reached.insert(far.to_string(), Reached { rank, via });

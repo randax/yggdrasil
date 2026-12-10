@@ -168,6 +168,19 @@ impl<'request> EdgeMemo<'request> {
     }
 }
 
+impl EdgeMemo<'_> {
+    /// The stored edge with `rowid`, which an earlier read returned.
+    pub(super) fn edge(&self, rowid: i64) -> anyhow::Result<RawEdge> {
+        self.conn
+            .query_row(
+                &format!("SELECT {} FROM {EDGES} WHERE rowid = ?1", edge_columns()),
+                [rowid],
+                raw_edge,
+            )
+            .context("re-reading the edge that reached a node")
+    }
+}
+
 /// Join sides already in response order. A self-loop sits on both sides
 /// and is kept once.
 fn merge<E: Borrow<RawEdge>>(
@@ -223,10 +236,10 @@ fn read_side(
     params.push(&limit);
     let end = side.column();
     let mut stmt = conn.prepare(&format!(
-        "SELECT rowid, {EDGE_SRC}, {EDGE_DST}, {EDGE_KIND}, {EDGE_PROVENANCE}, {EDGE_CONFIDENCE}, \
-         {EDGE_LOCATION} FROM {EDGES}
+        "SELECT {} FROM {EDGES}
          WHERE {end} = ?{kind_filter}
-         ORDER BY rowid LIMIT ?"
+         ORDER BY rowid LIMIT ?",
+        edge_columns()
     ))?;
     let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
     let mut edges = Vec::new();
@@ -239,15 +252,7 @@ fn read_side(
         if read > MAX_NEIGHBORS_EDGES_PER_NODE {
             break;
         }
-        let edge = RawEdge {
-            rowid: row.get(0)?,
-            src: row.get(1)?,
-            dst: row.get(2)?,
-            kind: row.get(3)?,
-            provenance: row.get(4)?,
-            confidence: row.get(5)?,
-            location: row.get(6)?,
-        };
+        let edge = raw_edge(row)?;
         if keep(&edge) {
             edges.push(edge);
         }
@@ -256,6 +261,26 @@ fn read_side(
     Ok(SideEdges {
         edges,
         truncated: read > MAX_NEIGHBORS_EDGES_PER_NODE,
+    })
+}
+
+/// The columns [`raw_edge`] reads, in its order.
+fn edge_columns() -> String {
+    format!(
+        "rowid, {EDGE_SRC}, {EDGE_DST}, {EDGE_KIND}, {EDGE_PROVENANCE}, {EDGE_CONFIDENCE}, \
+         {EDGE_LOCATION}"
+    )
+}
+
+fn raw_edge(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawEdge> {
+    Ok(RawEdge {
+        rowid: row.get(0)?,
+        src: row.get(1)?,
+        dst: row.get(2)?,
+        kind: row.get(3)?,
+        provenance: row.get(4)?,
+        confidence: row.get(5)?,
+        location: row.get(6)?,
     })
 }
 
