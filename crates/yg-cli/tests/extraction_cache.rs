@@ -132,6 +132,21 @@ async fn assert_moved_blob(h: &Harness) {
     assert_scoped_call(h, path, "new/helper.go").await;
 }
 
+/// A search answer's hits with equal-score ties ordered by id. Two
+/// separately built full-text indexes of the same tree break such ties
+/// differently until `search` orders by id itself (#173).
+fn ranked_hits(mut answer: serde_json::Value) -> Vec<serde_json::Value> {
+    let mut hits = std::mem::take(answer["hits"].as_array_mut().unwrap());
+    hits.sort_by(|a, b| {
+        let score = |hit: &serde_json::Value| hit["score"].as_f64().unwrap();
+        let id = |hit: &serde_json::Value| hit["id"].as_str().unwrap().to_owned();
+        score(b)
+            .total_cmp(&score(a))
+            .then_with(|| id(a).cmp(&id(b)))
+    });
+    hits
+}
+
 async fn compare_with_cold(warm: &Harness) {
     // Keep the same fixture URL, as incremental_history.rs does, so the
     // external ids have identical qualifiers. A fresh fixture guard
@@ -164,8 +179,8 @@ async fn compare_with_cold(warm: &Harness) {
         assert!(!expected["hits"].as_array().unwrap().is_empty(), "{query}");
         assert!(expected["next_cursor"].is_null(), "{expected}");
         assert_eq!(
-            warm.verb_ok("search", request).await,
-            expected,
+            ranked_hits(warm.verb_ok("search", request).await),
+            ranked_hits(expected),
             "search differs for {query}"
         );
     }
