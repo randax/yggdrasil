@@ -79,13 +79,14 @@ impl AppState {
     /// while detached search execution finishes or reaches its own bound.
     async fn search(
         &self,
+        requester: yg_verbs::Requester,
         request: yg_verbs::SearchRequest,
     ) -> Result<yg_verbs::SearchWireResponse, yg_verbs::VerbError> {
         let timer = self.engine.metrics().timer(yg_verbs::Verb::Search);
         let engine = self.engine.clone();
         let response = self
             .search_limiter
-            .run(move || async move { engine.search(request).await })
+            .run(move || async move { engine.search(requester, request).await })
             .await
             .map_err(search_execution_error)??;
         drop(timer);
@@ -202,7 +203,7 @@ async fn serve_with_metrics_registry_and_protection(
         engine: Arc::new(yg_verbs::Engine::with_metrics(
             ShardAccess::new(control.clone(), shards.clone()),
             metrics.verbs(),
-            config.cursor_secret,
+            Arc::new(yg_verbs::PostgresCursorStore::new(control.clone())),
         )),
         control,
         forge_registry,

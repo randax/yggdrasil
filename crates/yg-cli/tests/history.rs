@@ -226,21 +226,17 @@ async fn history_paginates_with_a_cursor_without_gaps_or_duplicates() {
         )
         .await;
     assert_eq!(subjects(&p1), ["c3", "c2"], "newest-first first page");
-    let cursor = p1["next_cursor"].as_str().expect("a next cursor");
+    let cursor = next_cursor(&p1).expect("a next cursor");
 
-    let (status, body) = h
+    let changed_since = h
         .verb(
             "history",
             json!({ "id": file, "limit": 2, "since": "2000-01-02", "cursor": cursor }),
         )
         .await;
-    assert_eq!(status, 400, "a changed since filter is rejected: {body}");
 
     let p2 = h
-        .verb_ok(
-            "history",
-            json!({ "id": file, "limit": 2, "cursor": cursor }),
-        )
+        .verb_ok("history", json!({ "limit": 2, "cursor": cursor }))
         .await;
     assert_eq!(subjects(&p2), ["c1"], "the page resumes without gap or dup");
     assert!(
@@ -251,13 +247,25 @@ async fn history_paginates_with_a_cursor_without_gaps_or_duplicates() {
     // A cursor replayed against a different request is rejected, never
     // served from another traversal.
     let other = format!("sym:{}:foo.go#Nope", h.qualifier());
-    let (status, _) = h
+    let changed_seed = h
         .verb(
             "history",
             json!({ "id": other, "limit": 2, "cursor": cursor }),
         )
         .await;
-    assert_eq!(status, 400, "a cursor must match the request it came from");
+    h.expire_cursor(cursor).await;
+    let expired = h
+        .verb("history", json!({ "id": file, "cursor": cursor }))
+        .await;
+    assert_eq!(expired.0, 410, "{expired:?}");
+    assert_eq!(
+        changed_since, expired,
+        "a changed since gets the expiry error"
+    );
+    assert_eq!(
+        changed_seed, expired,
+        "a changed seed gets the expiry error"
+    );
 }
 
 #[tokio::test]

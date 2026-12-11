@@ -11,7 +11,6 @@ use yg_api::{ObjectStoreConfig, RunningServer, ServerConfig, serve};
 /// The bearer token every harness server boots with and every helper
 /// presents.
 pub const TEST_TOKEN: &str = "ygt_test_token";
-pub const TEST_CURSOR_SECRET: &[u8] = b"issue-63-stable-test-cursor-secret";
 
 pub const DEV_POSTGRES: &str = "postgres://yggdrasil:yggdrasil@localhost:5432";
 
@@ -106,8 +105,6 @@ pub fn test_config(db_name: &str) -> ServerConfig {
         // parallel tests can never read each other's Shards.
         object_store: dev_object_store_config(db_name),
         bootstrap_token: TEST_TOKEN.into(),
-        cursor_secret: yg_verbs::CursorSecret::new(TEST_CURSOR_SECRET)
-            .expect("test cursor secret is non-empty"),
         // Per-test (db names are unique) so cache assertions never see
         // another test's segments; content-addressing would make sharing
         // safe, but isolation keeps the tests honest.
@@ -232,8 +229,7 @@ pub fn spawn_yg_role(
     let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("yg"));
     cmd.env("YG_LISTEN", "127.0.0.1:0")
         .env("YG_DATABASE_URL", format!("{DEV_POSTGRES}/{db_name}"))
-        .env("YG_S3_PREFIX", db_name)
-        .env("YG_CURSOR_SECRET", "issue-63-stable-test-cursor-secret");
+        .env("YG_S3_PREFIX", db_name);
     configure(&mut cmd);
     let child = cmd
         .args(["serve", &format!("--role={role}")])
@@ -481,9 +477,8 @@ impl Harness {
         }
     }
 
-    /// Restart only the API server against the same control plane, object
-    /// prefix, cache, and cursor secret. Continuations minted before the
-    /// restart must remain valid.
+    /// Restart only the API server against the same control plane and
+    /// object store. Continuations minted before the restart remain valid.
     pub async fn restart_server(&mut self) {
         self._server.begin_shutdown();
         self._server.wait().await.expect("server drains cleanly");
@@ -521,18 +516,7 @@ impl Harness {
 
     /// POST a Verb request, returning (status, parsed body).
     pub async fn verb(&self, verb: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
-        let resp = reqwest::Client::new()
-            .post(format!("{}/v1/verbs/{verb}", self.base))
-            .bearer_auth(TEST_TOKEN)
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        let status = resp.status().as_u16();
-        let text = resp.text().await.unwrap();
-        let body = serde_json::from_str(&text)
-            .unwrap_or_else(|_| panic!("verb {verb} answered non-JSON ({status}): {text}"));
-        (status, body)
+        verb_json(post_verb(&self.base, TEST_TOKEN, verb, body).await).await
     }
 
     /// POST a Verb request that must succeed, returning its body.
@@ -540,6 +524,24 @@ impl Harness {
         let (status, body) = self.verb(verb, body).await;
         assert_eq!(status, 200, "verb must succeed, got: {body}");
         body
+    }
+
+    /// Age a minted cursor in the shared database without changing its binding.
+    pub async fn expire_cursor(&self, handle: &str) {
+        use sha2::Digest;
+
+        let pool = sqlx::PgPool::connect(&format!("{DEV_POSTGRES}/{}", self.db_name))
+            .await
+            .unwrap();
+        let digest = sha2::Sha256::digest(handle.as_bytes());
+        let updated = sqlx::query(
+            "UPDATE cursors SET expires_at = now() - interval '1 second' WHERE handle_sha256 = $1",
+        )
+        .bind(digest.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 1, "only the minted cursor ages");
     }
 
     /// Run the yg binary as a Member against this harness's server.
@@ -568,14 +570,44 @@ impl Harness {
     }
 }
 
-/// Sign an integration-test cursor payload under the same secret as the
-/// harness server. This is only for tests that need a structurally valid
-/// cursor pointing at deliberately missing state.
-pub fn signed_cursor(payload: &impl serde::Serialize) -> String {
-    yg_verbs::CursorCodec::new(
-        yg_verbs::CursorSecret::new(TEST_CURSOR_SECRET).expect("test cursor secret is non-empty"),
-    )
-    .encode(payload)
+/// POST a Verb on any API server with the given bearer token.
+pub async fn post_verb(
+    base: &str,
+    token: &str,
+    verb: &str,
+    body: serde_json::Value,
+) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!("{base}/v1/verbs/{verb}"))
+        .bearer_auth(token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+pub async fn verb_json(resp: reqwest::Response) -> (u16, serde_json::Value) {
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap();
+    let body = serde_json::from_str(&text)
+        .unwrap_or_else(|_| panic!("verb answered non-JSON ({status}): {text}"));
+    (status, body)
+}
+
+/// Extract a continuation and check its public wire format.
+pub fn next_cursor(page: &serde_json::Value) -> Option<&str> {
+    use base64::Engine;
+
+    if page["next_cursor"].is_null() {
+        return None;
+    }
+    let handle = page["next_cursor"].as_str().expect("a cursor is a string");
+    assert_eq!(handle.len(), 22, "a cursor is a short handle");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(handle)
+        .expect("a handle is unpadded base64url");
+    assert_eq!(bytes.len(), 16, "a handle encodes 128 bits");
+    Some(handle)
 }
 
 /// A local git repository standing in for a Forge-hosted one, addressable

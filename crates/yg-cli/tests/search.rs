@@ -142,6 +142,7 @@ async fn a_garbled_cursor_is_a_client_error_not_a_panic() {
         )
         .await;
     assert_eq!(status, 400, "a malformed cursor is a 400: {body}");
+    assert_eq!(body["error"], "invalid cursor");
 }
 
 #[tokio::test]
@@ -154,22 +155,22 @@ async fn a_cursor_re_sent_with_a_different_query_is_refused() {
     let first = h
         .verb_ok("search", json!({"query": "rate limit", "limit": 1}))
         .await;
-    let cursor = first["next_cursor"]
-        .as_str()
-        .expect("a multi-hit search leaves a cursor")
-        .to_string();
+    let cursor = next_cursor(&first).expect("a multi-hit search leaves a cursor");
 
     // Re-using that cursor under a different query must be refused, never
     // silently answered against the wrong ranking.
-    let (status, body) = h
+    let changed_query = h
         .verb(
             "search",
             json!({"query": "something unrelated", "limit": 1, "cursor": cursor}),
         )
         .await;
+    h.expire_cursor(cursor).await;
+    let expired = h.verb("search", json!({"cursor": cursor})).await;
+    assert_eq!(expired.0, 410, "{expired:?}");
     assert_eq!(
-        status, 400,
-        "a cursor bound to another query is a 400: {body}"
+        changed_query, expired,
+        "a changed query gets the expiry error"
     );
 }
 
@@ -183,33 +184,31 @@ async fn a_cursor_re_sent_with_a_changed_filter_is_refused() {
     let first = h
         .verb_ok("search", json!({"query": "rate limit", "limit": 1}))
         .await;
-    let cursor = first["next_cursor"]
-        .as_str()
-        .expect("a multi-hit search leaves a cursor")
-        .to_string();
+    let cursor = next_cursor(&first).expect("a multi-hit search leaves a cursor");
 
     // The cursor pins the filters too: re-sending it with a kinds (or repos)
     // filter the original search didn't have must be refused, not silently
     // ignored — the client would otherwise think it narrowed the results.
-    let (status, body) = h
+    let changed_kinds = h
         .verb(
             "search",
             json!({"query": "rate limit", "limit": 1, "kinds": ["Symbol"], "cursor": cursor}),
         )
         .await;
-    assert_eq!(
-        status, 400,
-        "a cursor re-sent with a new kinds filter is a 400: {body}"
-    );
 
-    // Re-sending it unchanged (filters omitted) still pages cleanly.
+    // The cursor carries the original query and filters.
     let (status, _) = h
-        .verb(
-            "search",
-            json!({"query": "rate limit", "limit": 1, "cursor": cursor}),
-        )
+        .verb("search", json!({"limit": 1, "cursor": cursor}))
         .await;
     assert_eq!(status, 200, "the unchanged cursor still pages");
+
+    h.expire_cursor(cursor).await;
+    let expired = h.verb("search", json!({"cursor": cursor})).await;
+    assert_eq!(expired.0, 410, "{expired:?}");
+    assert_eq!(
+        changed_kinds, expired,
+        "a changed filter gets the expiry error"
+    );
 }
 
 #[tokio::test]
@@ -458,7 +457,7 @@ async fn paging_with_the_cursor_unions_to_the_whole_result_set() {
         for hit in hits {
             paged.push(hit["id"].as_str().unwrap().to_string());
         }
-        match page["next_cursor"].as_str() {
+        match next_cursor(&page) {
             Some(c) => cursor = Some(c.to_string()),
             None => break,
         }

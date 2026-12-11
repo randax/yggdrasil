@@ -10,6 +10,7 @@ mod skill;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use output::canonical_json;
+use yg_verbs::CursorHandle;
 
 const EXIT_CODE_HELP: &str = "Exit codes:
   0  success
@@ -70,8 +71,8 @@ enum Command {
     },
     /// Show a node's neighboring subgraph
     Neighbors {
-        #[arg(help = NODE_ADDRESS_HELP)]
-        id: String,
+        #[arg(help = NODE_ADDRESS_HELP, required_unless_present = "cursor")]
+        id: Option<String>,
         /// Repo qualifier for a bare symbol name
         #[arg(long)]
         repo: Option<String>,
@@ -91,16 +92,19 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
         /// Resume where the previous page's next_cursor left off
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        cursor: Option<CursorHandle>,
         /// Emit the raw JSON response instead of the human report
         #[arg(long)]
         json: bool,
     },
     /// Search the Knowledge Graph for symbols, code, and docs
     Search {
-        #[arg(help = "Query, e.g. \"rate limit\"")]
-        query: String,
+        #[arg(
+            help = "Query, e.g. \"rate limit\"",
+            required_unless_present = "cursor"
+        )]
+        query: Option<String>,
         /// Restrict to this node kind (repeatable), e.g. Symbol or File
         #[arg(long = "node-kinds")]
         kinds: Vec<String>,
@@ -112,16 +116,16 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
         /// Resume where the previous page's next_cursor left off
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        cursor: Option<CursorHandle>,
         /// Emit the raw JSON response instead of the human report
         #[arg(long)]
         json: bool,
     },
     /// Show the commits that touched a file (or a symbol's file), newest first
     History {
-        #[arg(help = NODE_ADDRESS_HELP)]
-        id: String,
+        #[arg(help = NODE_ADDRESS_HELP, required_unless_present = "cursor")]
+        id: Option<String>,
         /// Repo qualifier for a bare symbol name
         #[arg(long)]
         repo: Option<String>,
@@ -135,8 +139,8 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
         /// Resume where the previous page's next_cursor left off
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        cursor: Option<CursorHandle>,
         /// Emit the raw JSON response instead of the human report
         #[arg(long)]
         json: bool,
@@ -780,14 +784,14 @@ mod typed_render_tests {
 
 #[allow(clippy::too_many_arguments)]
 async fn neighbors(
-    id: String,
+    id: Option<String>,
     repo: Option<String>,
     path: Option<String>,
     direction: Option<String>,
     kinds: Vec<String>,
     depth: Option<u32>,
     limit: Option<u32>,
-    cursor: Option<String>,
+    cursor: Option<CursorHandle>,
     json: bool,
 ) -> anyhow::Result<()> {
     let response = post_verb::<yg_verbs::AddressedResponse<yg_verbs::NeighborsResponse>>(
@@ -802,7 +806,7 @@ async fn neighbors(
                 depth,
             },
             limit,
-            cursor,
+            cursor: cursor.map(Into::into),
         })?,
     )
     .await?;
@@ -861,22 +865,22 @@ async fn neighbors(
 
 #[allow(clippy::too_many_arguments)]
 async fn search(
-    query: String,
+    query: Option<String>,
     kinds: Vec<String>,
     repos: Vec<String>,
     limit: Option<u32>,
-    cursor: Option<String>,
+    cursor: Option<CursorHandle>,
     json: bool,
 ) -> anyhow::Result<()> {
     let response = post_verb::<yg_verbs::SearchWireResponse>(
         "search",
         serde_json::to_value(yg_verbs::SearchRequest {
-            query: Some(query),
+            query,
             kinds: (!kinds.is_empty()).then_some(kinds),
             repos: (!repos.is_empty()).then_some(repos),
             mode: None,
             limit,
-            cursor,
+            cursor: cursor.map(Into::into),
         })?,
     )
     .await?;
@@ -923,12 +927,12 @@ fn plain_snippet(html: &str) -> String {
 }
 
 async fn history(
-    id: String,
+    id: Option<String>,
     repo: Option<String>,
     path: Option<String>,
     since: Option<String>,
     limit: Option<u32>,
-    cursor: Option<String>,
+    cursor: Option<CursorHandle>,
     json: bool,
 ) -> anyhow::Result<()> {
     let response = post_verb::<yg_verbs::AddressedResponse<yg_verbs::HistoryResponse>>(
@@ -939,7 +943,7 @@ async fn history(
             path: path.map(yg_verbs::SearchPath::new),
             since,
             limit,
-            cursor,
+            cursor: cursor.map(Into::into),
         })?,
     )
     .await?;
@@ -1794,10 +1798,6 @@ fn server_config(deploy: &deploy_config::DeployConfig) -> anyhow::Result<yg_api:
             .bootstrap_token
             .clone()
             .context("YG_BOOTSTRAP_TOKEN must be set for API-serving roles")?,
-        cursor_secret: deploy
-            .cursor_secret
-            .clone()
-            .context("YG_CURSOR_SECRET must be set for API-serving roles")?,
         shard_cache: deploy.shard_cache.clone(),
         shard_cache_capacity: deploy.shard_cache_capacity,
     })
@@ -2014,14 +2014,10 @@ where
 /// don't poll in lockstep.
 const POLL_JITTER_FRACTION: f64 = 0.2;
 
-/// Reclaim superseded Shards and retire old terminal jobs on a fixed
-/// cadence. Unlike a queue drain there is no per-item "work or not":
-/// the sweep runs every `interval`, reclaiming whatever has aged past
-/// `grace` and removing terminal job rows older than `job_retention`.
-/// A sweep that fails (a control-plane or object-storage blip) is
-/// logged and retried next interval rather than ending the process. The
-/// queue-depth gauge refresh shares this cadence so scrape frequency never
-/// drives database work. Both maintenance activities are best-effort.
+/// On a fixed cadence, reclaim superseded Shards older than `grace`,
+/// retire terminal jobs older than `job_retention`, and remove expired cursors.
+/// Each sweep is best-effort. Failures are logged and retried on the next cycle.
+/// The queue-depth gauges refresh on the same cadence.
 async fn gc_loop(
     index: &yg_index::IndexWorker,
     control: &yg_control::ControlPlane,
@@ -2051,6 +2047,14 @@ async fn gc_loop(
                 error = format!("{e:#}"),
                 "terminal-job retention sweep failed; retrying next interval"
             );
+        }
+        match control.delete_expired_cursors().await {
+            Ok(cursors) if cursors > 0 => tracing::info!(cursors, "removed expired cursors"),
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                error = format!("{e:#}"),
+                "expired-cursor sweep failed; retrying next interval"
+            ),
         }
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
@@ -2297,6 +2301,15 @@ mod cli_ux_tests {
                 Cli::try_parse_from(args).is_err(),
                 "ambiguous --kind must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn paged_verbs_accept_cursor_only_with_a_leading_hyphen() {
+        for verb in ["neighbors", "history", "search"] {
+            assert!(Cli::try_parse_from(["yg", verb]).is_err());
+            let args = ["yg", verb, "--cursor", "-AAAAAAAAAAAAAAAAAAAAA", "--json"];
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
         }
     }
 

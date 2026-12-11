@@ -42,7 +42,7 @@ mod search;
 pub mod status;
 mod tools;
 
-pub use cursor::{CursorCodec, CursorError, CursorSecret, CursorSecretError};
+pub use cursor::{CursorHandle, CursorInput, InvalidCursor, PostgresCursorStore, Requester};
 pub use engine::{
     Engine, HistoryCommitView, HistoryResponse, NeighborsResponse, PinnedShard, ResolveError,
     ResolvedFts, ResolvedFuzzyShard, ResolvedShard, ShardResolver, VerbError,
@@ -53,8 +53,8 @@ pub use fuzzy::{
 };
 pub use metrics::Metrics;
 pub use search::{
-    RepoQualifier, SEARCH_MODE_VALUES, SearchHit, SearchNodeName, SearchPath, SearchResponse,
-    SearchSnippet, SearchTarget, SearchTargetProvenance, SearchWireResponse, ShardRevision,
+    RepoQualifier, SEARCH_MODE_VALUES, SearchHit, SearchNodeName, SearchPath, SearchSnippet,
+    SearchTarget, SearchTargetProvenance, SearchWireResponse, ShardRevision,
 };
 pub use yg_shard::{EdgeKind, Provenance};
 

@@ -1,5 +1,6 @@
 //! Postgres models, job queue.
 
+pub mod cursors;
 mod discovery;
 mod forges;
 mod jobs;

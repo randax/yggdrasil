@@ -85,7 +85,7 @@ impl From<yg_verbs::VerbError> for ApiError {
                 status: StatusCode::NOT_FOUND,
                 body: ErrorBody::NoSuchSymbol(payload),
             },
-            yg_verbs::VerbError::Gone(message) => Self::gone(message),
+            yg_verbs::VerbError::ExpiredCursor => Self::gone(e.to_string()),
             yg_verbs::VerbError::Unavailable(message) => Self::unavailable(message),
             yg_verbs::VerbError::Internal(source) => Self::internal(source),
         }

@@ -12,7 +12,7 @@ fn status_reports_the_typed_verb_contract_and_served_inventory() {
 
     assert_eq!(
         encoded,
-        r#"{"version":"0.1.0","repos_indexed":2,"verb_contract_version":1,"verbs":["node","neighbors","search","history"]}"#
+        r#"{"version":"0.1.0","repos_indexed":2,"verb_contract_version":2,"verbs":["node","neighbors","search","history"]}"#
     );
     let decoded = serde_json::from_str::<yg_verbs::status::StatusResponse>(&encoded)
         .expect("status deserialization");

@@ -227,17 +227,11 @@ pub(super) fn map_search_shard_error(
     target_provenance: SearchTargetProvenance,
 ) -> VerbError {
     match error {
-        ResolveError::RevisionMissing(_)
+        ResolveError::RevisionMissing(_) | ResolveError::SchemaOutdated
+        | ResolveError::UnknownRepo | ResolveError::NotIndexed
             if target_provenance == SearchTargetProvenance::ResumedFromCursor =>
         {
-            VerbError::Gone(
-                "this cursor's Shard revision is no longer available; restart the search without a cursor".to_string())
-        }
-        ResolveError::SchemaOutdated
-            if target_provenance == SearchTargetProvenance::ResumedFromCursor =>
-        {
-            VerbError::Gone(
-                "this cursor's Shard revision predates the current index schema; restart the search without a cursor".to_string())
+            VerbError::ExpiredCursor
         }
         ResolveError::SchemaOutdated => VerbError::Unavailable(
             "a repo's Shard predates the current index schema and is being re-indexed; try again shortly".to_string()),
@@ -335,14 +329,14 @@ mod tests {
         let missing = || ResolveError::RevisionMissing(anyhow::anyhow!("gone"));
         assert!(matches!(
             map_search_shard_error(missing(), SearchTargetProvenance::ResumedFromCursor),
-            VerbError::Gone(_)
+            VerbError::ExpiredCursor
         ));
         assert!(matches!(
             map_search_shard_error(
                 ResolveError::SchemaOutdated,
                 SearchTargetProvenance::ResumedFromCursor
             ),
-            VerbError::Gone(_)
+            VerbError::ExpiredCursor
         ));
         assert!(matches!(
             map_search_shard_error(

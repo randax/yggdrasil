@@ -13,7 +13,6 @@ repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 export YG_IMAGE="${YG_IMAGE:?set YG_IMAGE to the image tag under test}"
 export YG_BOOTSTRAP_TOKEN="${YG_BOOTSTRAP_TOKEN:-deploy-smoke-bootstrap-token}"
-export YG_CURSOR_SECRET="${YG_CURSOR_SECRET:-deploy-smoke-cursor-secret-32-bytes-min}"
 # Everything talks over the compose network; ephemeral host ports avoid
 # colliding with a developer's running dev stack.
 export YG_POSTGRES_PORT=0

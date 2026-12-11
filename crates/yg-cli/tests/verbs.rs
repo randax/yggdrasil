@@ -306,10 +306,10 @@ async fn neighbors_paginates_with_a_cursor_without_gaps_or_duplicates() {
         );
         edges_seen += body["edges"].as_array().expect("edges").len();
         pages += 1;
-        cursor = body["next_cursor"].clone();
-        if cursor.is_null() {
+        let Some(handle) = next_cursor(&body) else {
             break;
-        }
+        };
+        cursor = json!(handle);
         assert!(pages < 10, "pagination must terminate");
     }
 
@@ -629,14 +629,6 @@ async fn package_nodes_are_addressable_and_reached_over_imports_edges() {
     assert_eq!(edges[0]["location"], "main.go:3:8");
 }
 
-fn tamper_signature(cursor: &str) -> String {
-    let mut bytes = cursor.as_bytes().to_vec();
-    let signature_start = cursor.rfind('.').expect("signed cursor has a signature") + 1;
-    let first = &mut bytes[signature_start];
-    *first = if *first == b'A' { b'B' } else { b'A' };
-    String::from_utf8(bytes).expect("cursor remains ASCII")
-}
-
 #[tokio::test]
 async fn a_cursor_replayed_against_a_different_request_is_rejected() {
     // Five symbols so limit 2 leaves a continuation cursor.
@@ -651,10 +643,9 @@ async fn a_cursor_replayed_against_a_different_request_is_rejected() {
             json!({ "id": id, "limit": 2, "direction": "out" }),
         )
         .await;
-    let cursor = body["next_cursor"].as_str().expect("a second page exists");
+    let cursor = next_cursor(&body).expect("a second page exists");
 
-    // The pages of one traversal must share origin and filters; a
-    // contradicting replay is the client's bug, said out loud.
+    let mut refusals = Vec::new();
     for (field, value) in [
         ("direction", json!("in")),
         ("edge_kinds", json!(["CALLS"])),
@@ -662,30 +653,29 @@ async fn a_cursor_replayed_against_a_different_request_is_rejected() {
         ("id", json!(format!("sym:{}:lib.go#A", h.qualifier()))),
     ] {
         let mut req = json!({ "id": id, "cursor": cursor });
-        req[field] = value.clone();
-        let (status, body) = h.verb("neighbors", req).await;
-        assert_eq!(status, 400, "{field}={value} must be rejected: {body}");
-        assert!(
-            body["error"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("cursor"),
-            "the reason names the cursor: {body}"
-        );
+        req[field] = value;
+        refusals.push((field, h.verb("neighbors", req).await));
     }
 
     // Repeating the original filters (or omitting them — the cursor
     // remembers) continues the walk. Only the page size is
     // per-request: omitted here, the default swallows the remaining
     // three symbols in one page.
-    let body = h
-        .verb_ok("neighbors", json!({ "id": id, "cursor": cursor }))
-        .await;
+    let body = h.verb_ok("neighbors", json!({ "cursor": cursor })).await;
     assert_eq!(body["nodes"].as_array().expect("nodes").len(), 3, "{body}");
     assert!(
         body["next_cursor"].is_null(),
         "the walk is complete: {body}"
     );
+
+    h.expire_cursor(cursor).await;
+    let expired = h
+        .verb("neighbors", json!({ "id": id, "cursor": cursor }))
+        .await;
+    assert_eq!(expired.0, 410, "{expired:?}");
+    for (field, refusal) in refusals {
+        assert_eq!(refusal, expired, "changing {field} gives the expiry error");
+    }
 }
 
 #[tokio::test]
@@ -695,63 +685,148 @@ async fn a_cursor_whose_revision_is_gone_says_expired_not_server_error() {
     h.sync_and_index().await;
 
     let id = format!("file:{}:main.go", h.qualifier());
-    let missing_revision = format!(
-        "0000000000000000000000000000000000000000-{}-v{}",
-        yg_shard::SYNTACTIC_PASS,
-        yg_shard::SCHEMA_VERSION
-    );
+    let first = h
+        .verb_ok("neighbors", json!({ "id": id, "limit": 1 }))
+        .await;
+    let cursor = next_cursor(&first).expect("a second page exists");
     let pool = sqlx::PgPool::connect(&format!("{DEV_POSTGRES}/{}", h.db_name))
         .await
         .unwrap();
-    let (repo_id,): (i64,) = sqlx::query_as("SELECT repo_id FROM shards")
-        .fetch_one(&pool)
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE repos SET current_shard_id = NULL")
+        .execute(&mut *tx)
         .await
         .unwrap();
-    let payload = json!({
-        "repo_id": repo_id,
-        "rev": missing_revision,
-        "id": id,
-        "direction": null,
-        "edge_kinds": null,
-        "depth": 1,
-        "after_depth": 1,
-        "after": id,
-    });
-    let cursor = signed_cursor(&payload);
-    let (status, body) = h
+    let deleted = sqlx::query("DELETE FROM shards")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(deleted.rows_affected(), 1);
+    tx.commit().await.unwrap();
+
+    let revision_gone = h
         .verb("neighbors", json!({ "id": id, "cursor": cursor }))
         .await;
-    assert_eq!(status, 410, "{body}");
-    assert!(
-        body["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("restart the traversal"),
-        "tells the client the way forward: {body}"
-    );
+    assert_eq!(revision_gone.0, 410, "{revision_gone:?}");
 
-    use base64::Engine;
-    let unsigned = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string());
-    let tampered = tamper_signature(&cursor);
-    for invalid in [unsigned, tampered] {
-        let (status, body) = h
-            .verb("neighbors", json!({ "id": id, "cursor": invalid }))
-            .await;
-        assert_eq!(status, 400, "signature failure is a client error: {body}");
-        let message = body["error"].as_str().unwrap_or_default();
-        assert!(
-            message.contains("invalid cursor"),
-            "clear typed error: {body}"
-        );
-        assert!(
-            !message.contains("restart the traversal") && !message.contains(&missing_revision),
-            "signature failure cannot reveal revision existence: {body}"
-        );
-    }
+    h.expire_cursor(cursor).await;
+    let expired = h
+        .verb("neighbors", json!({ "id": id, "cursor": cursor }))
+        .await;
+    assert_eq!(revision_gone, expired);
 }
 
 #[tokio::test]
-async fn a_cursor_survives_server_restart_with_the_same_secret() {
+async fn a_cursor_is_bound_to_the_member_and_the_sweep_keeps_live_handles() {
+    let h = five_symbol_harness().await;
+    h.add_repo().await;
+    h.sync_and_index().await;
+    let control = control_plane(&h.db_name).await;
+    let alice = yg_control::MemberName::new("alice").unwrap();
+    let token = control
+        .issue_member_token(alice.clone(), None)
+        .await
+        .unwrap()
+        .token;
+    let second_token = control.issue_member_token(alice, None).await.unwrap().token;
+    assert!(second_token != token, "the Member has two distinct tokens");
+    let other_token = control
+        .issue_member_token(yg_control::MemberName::new("bob").unwrap(), None)
+        .await
+        .unwrap()
+        .token;
+
+    let id = format!("file:{}:lib.go", h.qualifier());
+    let (status, first) = verb_json(
+        post_verb(
+            &h.base,
+            &token,
+            "neighbors",
+            json!({ "id": id, "limit": 1, "edge_kinds": ["DEFINES"] }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{first}");
+    let cursor = next_cursor(&first).expect("more neighbors");
+    let continuation = json!({ "id": id, "limit": 1, "cursor": cursor });
+    let (status, second) =
+        verb_json(post_verb(&h.base, &second_token, "neighbors", continuation.clone()).await).await;
+    assert_eq!(
+        status, 200,
+        "a second token for the same Member resumes: {second}"
+    );
+    assert_ne!(first["nodes"], second["nodes"], "the page advances");
+    let live_cursor = next_cursor(&second).expect("more neighbors remain");
+    assert_ne!(live_cursor, cursor);
+
+    let refusals = [
+        post_verb(&h.base, &other_token, "neighbors", continuation.clone()).await,
+        post_verb(&h.base, TEST_TOKEN, "neighbors", continuation.clone()).await,
+        post_verb(&h.base, &token, "search", json!({ "cursor": cursor })).await,
+        post_verb(
+            &h.base,
+            &token,
+            "neighbors",
+            json!({ "id": id, "cursor": "AAAAAAAAAAAAAAAAAAAAAA" }),
+        )
+        .await,
+    ];
+    h.expire_cursor(cursor).await;
+    let expired = post_verb(&h.base, &token, "neighbors", continuation.clone()).await;
+    let expired_status = expired.status();
+    let expired_body = expired.bytes().await.unwrap();
+    assert_eq!(expired_status.as_u16(), 410);
+    for refusal in refusals {
+        assert_eq!(refusal.status(), expired_status);
+        assert_eq!(refusal.bytes().await.unwrap(), expired_body);
+    }
+
+    assert_eq!(control.delete_expired_cursors().await.unwrap(), 1);
+    assert_eq!(control.delete_expired_cursors().await.unwrap(), 0);
+    let swept = post_verb(&h.base, &token, "neighbors", continuation).await;
+    assert_eq!(swept.status(), expired_status);
+    assert_eq!(swept.bytes().await.unwrap(), expired_body);
+
+    let (status, third) = verb_json(
+        post_verb(
+            &h.base,
+            &token,
+            "neighbors",
+            json!({ "id": id, "limit": 1, "cursor": live_cursor }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "the sweep keeps the live handle: {third}");
+    assert_ne!(third["nodes"], second["nodes"], "the page advances again");
+    // The handle is still live, so this refusal exercises the view binding alone.
+    use sha2::Digest;
+    let pool = sqlx::PgPool::connect(&format!("{DEV_POSTGRES}/{}", h.db_name))
+        .await
+        .unwrap();
+    let digest = sha2::Sha256::digest(live_cursor.as_bytes());
+    let changed = sqlx::query(
+        "UPDATE cursors SET view_fingerprint = 'previous_view' WHERE handle_sha256 = $1",
+    )
+    .bind(digest.as_slice())
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    let changed_view = post_verb(
+        &h.base,
+        &token,
+        "neighbors",
+        json!({ "cursor": live_cursor }),
+    )
+    .await;
+    assert_eq!(changed_view.status(), expired_status);
+    assert_eq!(changed_view.bytes().await.unwrap(), expired_body);
+}
+
+#[tokio::test]
+async fn a_cursor_resumes_on_another_api_process_and_survives_server_restart() {
     let mut h = five_symbol_harness().await;
     h.add_repo().await;
     h.sync_and_index().await;
@@ -784,27 +859,70 @@ async fn a_cursor_survives_server_restart_with_the_same_secret() {
     let first = h.verb_ok("neighbors", json!({"id": id, "limit": 2})).await;
     let mut seen = node_ids(&first);
     assert_eq!(seen.len(), 2);
-    let mut cursor = first["next_cursor"]
-        .as_str()
+    let mut cursor = next_cursor(&first)
         .expect("first boot mints a continuation")
         .to_string();
 
-    h.restart_server().await;
+    let object_store = dev_object_store_config(&h.db_name);
+    let (_second_api, second_base) = spawn_yg_api(&h.db_name, |cmd| {
+        cmd.env("YG_BOOTSTRAP_TOKEN", TEST_TOKEN)
+            .env(
+                "YG_SHARD_CACHE",
+                h._fixture.path().join("second-shard-cache"),
+            )
+            .env("YG_S3_ENDPOINT", object_store.endpoint)
+            .env("YG_S3_BUCKET", object_store.bucket)
+            .env("YG_S3_ACCESS_KEY", object_store.access_key)
+            .env("YG_S3_SECRET_KEY", object_store.secret_key)
+            .env("YG_S3_REGION", object_store.region);
+    });
+    let (status, second_process_page) = verb_json(
+        post_verb(
+            &second_base,
+            TEST_TOKEN,
+            "neighbors",
+            json!({"id": id, "limit": 2, "cursor": cursor}),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{second_process_page}");
 
-    // Every remaining page is served by the restarted process under the
-    // same secret: no duplicates, no losses, clean termination.
+    h.restart_server().await;
+    let mut expected_replay = Some(&second_process_page);
+
     loop {
         let page = h
             .verb_ok("neighbors", json!({"id": id, "limit": 2, "cursor": cursor}))
             .await;
         let page_ids = node_ids(&page);
+        if let Some(previous) = expected_replay.take() {
+            assert_eq!(
+                page["nodes"], previous["nodes"],
+                "replay returns the same nodes"
+            );
+            assert_eq!(
+                page["edges"], previous["edges"],
+                "replay returns the same edges"
+            );
+            match next_cursor(previous) {
+                Some(previous_handle) => {
+                    let replayed_handle = next_cursor(&page).expect("replay still has more pages");
+                    assert_ne!(
+                        replayed_handle, previous_handle,
+                        "replay mints a new handle"
+                    );
+                }
+                None => assert!(next_cursor(&page).is_none()),
+            }
+        }
         assert!(!page_ids.is_empty(), "a continued page has nodes: {page}");
         assert!(
             page_ids.is_disjoint(&seen),
             "restarted pagination repeats nothing: {page}"
         );
         seen.extend(page_ids);
-        match page["next_cursor"].as_str() {
+        match next_cursor(&page) {
             Some(next) => cursor = next.to_string(),
             None => break,
         }

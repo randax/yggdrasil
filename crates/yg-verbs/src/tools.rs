@@ -62,24 +62,20 @@ impl VerbTool {
                     MAX_NEIGHBORS_DEPTH,
                 );
                 bounded_property(&mut schema, "limit", MIN_PAGE_LIMIT, MAX_NEIGHBORS_LIMIT);
+                require_query_or_cursor(&mut schema, "id");
                 schema
             }
             Verb::Search => {
                 let mut schema = closed_schema::<SearchRequest>();
                 enum_property(&mut schema, "mode", SEARCH_MODE_VALUES);
                 bounded_property(&mut schema, "limit", MIN_PAGE_LIMIT, MAX_SEARCH_LIMIT);
-                insert_any_of(
-                    &mut schema,
-                    serde_json::json!([
-                        {"required": ["query"]},
-                        {"required": ["cursor"]}
-                    ]),
-                );
+                require_query_or_cursor(&mut schema, "query");
                 schema
             }
             Verb::History => {
                 let mut schema = closed_schema::<HistoryRequest>();
                 bounded_property(&mut schema, "limit", MIN_PAGE_LIMIT, MAX_HISTORY_LIMIT);
+                require_query_or_cursor(&mut schema, "id");
                 schema
             }
         }
@@ -128,6 +124,13 @@ fn bounded_property<T: Serialize>(schema: &mut Value, property: &str, minimum: T
         property["minimum"] = serde_json::json!(minimum);
         property["maximum"] = serde_json::json!(maximum);
     }
+}
+
+fn require_query_or_cursor(schema: &mut Value, field: &str) {
+    insert_any_of(
+        schema,
+        serde_json::json!([{"required": [field]}, {"required": ["cursor"]}]),
+    );
 }
 
 fn insert_any_of(schema: &mut Value, value: Value) {

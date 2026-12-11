@@ -51,7 +51,7 @@ pub struct SearchTarget {
 pub enum SearchTargetProvenance {
     /// The control plane enumerated the target during this request.
     FreshlyEnumerated,
-    /// A signed cursor restored the target from an earlier request.
+    /// A stored cursor restored the target from an earlier request.
     ResumedFromCursor,
 }
 
@@ -156,27 +156,7 @@ pub struct SearchHit {
 #[serde(deny_unknown_fields)]
 pub struct SearchWireResponse {
     pub hits: Vec<SearchHit>,
-    pub next_cursor: Option<String>,
-}
-
-impl super::SearchResponse {
-    /// The one place the typed continuation becomes its encoded wire
-    /// form, shared by every transport.
-    pub(crate) fn into_wire(self, cursors: &crate::cursor::CursorCodec) -> SearchWireResponse {
-        let next_cursor = self.next.as_ref().map(|cursor| cursors.encode(cursor));
-        SearchWireResponse {
-            hits: self.hits,
-            next_cursor,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct SearchResponse {
-    /// The requested page in deterministic merged rank order.
-    pub hits: Vec<SearchHit>,
-    /// Typed continuation for the next page, or `None` when exhausted.
-    pub next: Option<crate::cursor::SearchCursor>,
+    pub next_cursor: Option<crate::CursorHandle>,
 }
 
 pub(super) fn qualify_hit(qualifier: &str, hit: yg_shard::LocalHit) -> anyhow::Result<SearchHit> {

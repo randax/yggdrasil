@@ -41,7 +41,7 @@ pub enum ParseVerbContractVersionError {
 /// Current revision of [`crate::VERB_TOOLS`] and their typed wire payloads.
 /// Bump this whenever that inventory or any public Verb request/response wire
 /// contract changes, then reinstall the shipped Skill to update its stamp.
-pub const VERB_CONTRACT_VERSION: VerbContractVersion = VerbContractVersion(1);
+pub const VERB_CONTRACT_VERSION: VerbContractVersion = VerbContractVersion(2);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
