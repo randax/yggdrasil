@@ -245,6 +245,7 @@ async fn publish_graph(store: &dyn ObjectStore, repo_id: i64, label: &str, files
     .await
     .expect("publish graph fixture")
     .revision
+    .to_string()
 }
 
 #[tokio::test]

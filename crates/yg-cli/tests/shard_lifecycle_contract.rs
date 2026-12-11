@@ -115,10 +115,12 @@ impl Harness for PostgresHarness {
         self.control.claim_due_index(LEASE).await.unwrap()
     }
 
-    async fn current_revision(&self) -> Option<String> {
-        self.control.admin_status().await.unwrap()[0]
-            .shard_revision
-            .clone()
+    async fn current_revision(&self) -> Option<yg_revision::Revision> {
+        self.control
+            .current_shard(self.repo_id)
+            .await
+            .unwrap()
+            .map(|shard| shard.revision)
     }
 
     async fn reclaimable(&self) -> Vec<SupersededShard> {

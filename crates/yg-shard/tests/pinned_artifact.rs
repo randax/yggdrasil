@@ -42,6 +42,7 @@ async fn publish(store: &dyn ObjectStore, label: &str) -> String {
         .await
         .expect("publish fixture")
         .revision
+        .to_string()
 }
 
 async fn object_size(store: &dyn ObjectStore, key: &str) -> u64 {

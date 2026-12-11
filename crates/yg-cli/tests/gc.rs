@@ -83,8 +83,8 @@ async fn a_superseded_shard_is_reclaimed_only_after_the_grace_window() {
     let first_commit = git(&h.repo_dir, &["rev-parse", "HEAD"]);
     let repo_id = h.repo_id().await;
     let first_revision = yg_shard::syntactic_revision(&common::oid(&first_commit));
-    let first_manifest = yg_shard::manifest_key(repo_id, &first_revision);
-    let first_graph = yg_shard::graph_segment_key(repo_id, &first_revision);
+    let first_manifest = yg_shard::manifest_key(repo_id, first_revision.as_str());
+    let first_graph = yg_shard::graph_segment_key(repo_id, first_revision.as_str());
     let first_facts = yg_shard::history_facts_key(repo_id, &first_revision);
     assert!(
         h.object_present(&first_facts).await,
@@ -150,7 +150,7 @@ async fn a_superseded_shard_is_reclaimed_only_after_the_grace_window() {
     // The current Shard is untouched, and the repo still answers queries.
     let second_commit = git(&h.repo_dir, &["rev-parse", "HEAD"]);
     let second_revision = yg_shard::syntactic_revision(&common::oid(&second_commit));
-    let second_manifest = yg_shard::manifest_key(repo_id, &second_revision);
+    let second_manifest = yg_shard::manifest_key(repo_id, second_revision.as_str());
     let second_facts = yg_shard::history_facts_key(repo_id, &second_revision);
     assert!(
         h.object_present(&second_facts).await,
@@ -181,7 +181,7 @@ async fn the_current_shard_is_never_collected() {
     let commit = git(&h.repo_dir, &["rev-parse", "HEAD"]);
     let manifest = yg_shard::manifest_key(
         repo_id,
-        &yg_shard::syntactic_revision(&common::oid(&commit)),
+        yg_shard::syntactic_revision(&common::oid(&commit)).as_str(),
     );
 
     // Even with a zero grace window, the sole — current — Shard is not
@@ -232,7 +232,7 @@ async fn a_shard_that_becomes_current_again_is_not_collected() {
     let repo_id = h.repo_id().await;
     let first_manifest = yg_shard::manifest_key(
         repo_id,
-        &yg_shard::syntactic_revision(&common::oid(&first_commit)),
+        yg_shard::syntactic_revision(&common::oid(&first_commit)).as_str(),
     );
 
     // Move forward to a second revision, superseding the first.

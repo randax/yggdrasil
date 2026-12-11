@@ -1,5 +1,6 @@
 //! Where a mirror's objects come from.
 
+use crate::CloneUrl;
 use crate::forge::GitAuth;
 
 /// The remote one mirror follows: its clone URL, the credentials that
@@ -7,7 +8,7 @@ use crate::forge::GitAuth;
 /// that mirror must agree on travels together.
 #[derive(Clone, Copy)]
 pub struct MirrorSource<'a> {
-    pub clone_url: &'a str,
+    pub clone_url: &'a CloneUrl,
     pub auth: Option<&'a GitAuth>,
     pub depth: Option<i32>,
 }

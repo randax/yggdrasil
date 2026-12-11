@@ -3,6 +3,7 @@
 use anyhow::Context;
 use sqlx::pool::PoolConnection;
 use yg_oid::ObjectId;
+use yg_revision::Revision;
 
 use crate::ControlPlane;
 use crate::jobs::{JobKind, enqueue_job_unless_in_flight};
@@ -94,7 +95,7 @@ impl ShardState {
 /// A published Shard as the control plane records it: the row inserted
 /// into `shards` when an index job completes.
 pub struct ShardRecord<'a> {
-    pub revision: &'a str,
+    pub revision: &'a Revision,
     pub manifest_key: &'a str,
     pub commit_sha: &'a ObjectId,
     /// `syntactic` | `precise` (ADR 0002).
@@ -106,7 +107,7 @@ pub struct ShardRecord<'a> {
 /// Current revision and commit from a single pointer lookup.
 #[derive(Debug)]
 pub struct CurrentShard {
-    pub revision: String,
+    pub revision: Revision,
     pub commit: ObjectId,
 }
 
@@ -134,6 +135,8 @@ impl ControlPlane {
         .fetch_optional(&self.pool)
         .await?;
         row.map(|(revision, commit)| {
+            let revision = Revision::try_from(revision)
+                .context("the current Shard's recorded revision is not a Shard revision id")?;
             let commit = ObjectId::try_from(commit)
                 .context("the current Shard's recorded commit is not a git object id")?;
             Ok(CurrentShard { revision, commit })

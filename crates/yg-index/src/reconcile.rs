@@ -365,7 +365,10 @@ mod tests {
     #[tokio::test]
     async fn aged_rowless_history_facts_only_prefix_is_reclaimed() {
         let store = InMemory::new();
-        let facts = Path::from(yg_shard::history_facts_key(7, "abandoned"));
+        let facts = Path::from(yg_shard::history_facts_key(
+            7,
+            &yg_revision::Revision::try_from("abandoned").unwrap(),
+        ));
         // A crash before manifest publication may leave only history
         // facts. Their contents are irrelevant to prefix reclamation.
         store.put(&facts, "unserved facts".into()).await.unwrap();

@@ -11,14 +11,17 @@ use yg_control::{
 };
 use yg_oid::ObjectId;
 
+use crate::CloneUrl;
 use crate::forge::{
     ConditionalRequestAccounting, Forge, ForgeBudgetExhausted, ForgeRateLimit, ForgeRegistry,
     ForgeRequestBudget, ListedRepo, OrgDiscovery, RepoPollOutcome, RepoPoller, RepoSlug,
     github::discovery_client,
 };
-use crate::git::{GitFetcher, MirrorSource, forge_token, lock_mirror, remote_head_commit};
+use crate::git::{
+    GitFetcher, MirrorSource, forge_token, forge_token_if_tls, lock_mirror, remote_head_commit,
+};
 use crate::leased_run::{ControlQueue, LeasedWork, run_leased_job};
-use crate::locator::{join_clone_url, normalize_repo_slug};
+use crate::locator::normalize_repo_slug;
 use crate::metrics::Metrics;
 use crate::rate::{RATE_LIMIT_COOLDOWN, TokenBucket};
 use crate::shutdown::Shutdown;
@@ -283,7 +286,7 @@ impl SyncWorker {
             self.control.defer_poll(due.repo_id, retry).await?;
             return Ok(false);
         }
-        let clone_url = join_clone_url(due.base_url.as_str(), &due.slug);
+        let clone_url = CloneUrl::join(due.base_url.as_str(), &due.slug);
         let auth = forge_token(due.token_env.as_deref(), &clone_url).map(|t| forge.git_auth(t));
         match remote_head_commit(&clone_url, auth.as_ref()).await {
             Ok(Some(head)) if head != due.synced_commit => {
@@ -339,7 +342,10 @@ impl SyncWorker {
                 return Ok(false);
             }
         };
-        let token = forge_token(due.token_env.as_deref(), api_root.as_str());
+        let token = forge_token_if_tls(
+            due.token_env.as_deref(),
+            api_root.as_str().starts_with("https://"),
+        );
         let validators = due.validators();
         match poller
             .poll_repo(
@@ -819,7 +825,7 @@ impl LeasedWork<yg_control::LeasedFetch> for SyncWorker {
         job: &yg_control::LeasedFetch,
         recorder: &dyn StageRecorder,
     ) -> anyhow::Result<ObjectId> {
-        let clone_url = join_clone_url(job.base_url.as_str(), &job.slug);
+        let clone_url = CloneUrl::join(job.base_url.as_str(), &job.slug);
         let forge = self.registry.for_kind(&job.forge_kind);
         let auth = forge_token(job.token_env.as_deref(), &clone_url).map(|t| forge.git_auth(t));
         // A lock failure (cache dir on a dead disk) is a failed fetch,

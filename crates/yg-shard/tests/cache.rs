@@ -124,6 +124,7 @@ async fn publish_fixture_shard(store: &dyn ObjectStore, repo_id: i64, commit: &s
         .await
         .expect("publishing the fixture Shard")
         .revision
+        .to_string()
 }
 
 fn fixture_shard() -> (Graph, Vec<SearchDoc>) {
@@ -712,7 +713,7 @@ async fn a_manifest_recording_a_non_checksum_segment_name_is_refused() {
     });
     store
         .put(
-            &yg_shard::manifest_key(1, &revision).as_str().into(),
+            &yg_shard::manifest_key(1, revision.as_str()).as_str().into(),
             manifest.to_string().into(),
         )
         .await
@@ -720,7 +721,7 @@ async fn a_manifest_recording_a_non_checksum_segment_name_is_refused() {
 
     let dir = tempfile::tempdir().unwrap();
     let err = ShardCache::new(store.clone(), dir.path())
-        .graph_path(1, &revision)
+        .graph_path(1, revision.as_str())
         .await
         .expect_err("a non-checksum segment name must be refused");
     assert!(

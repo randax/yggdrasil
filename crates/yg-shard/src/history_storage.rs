@@ -5,6 +5,7 @@ use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use yg_oid::ObjectId;
+use yg_revision::Revision;
 
 use crate::{HistoryFacts, history_facts_key};
 
@@ -18,7 +19,7 @@ const DIGEST_BYTES: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryFactsId {
     pub repo_id: i64,
-    pub revision: String,
+    pub revision: Revision,
     pub head: ObjectId,
 }
 
@@ -134,7 +135,7 @@ mod tests {
     fn id(repo_id: i64, revision: &str, head: &str) -> HistoryFactsId {
         HistoryFactsId {
             repo_id,
-            revision: revision.into(),
+            revision: Revision::try_from(revision).unwrap(),
             head: ObjectId::try_from(head).unwrap(),
         }
     }
@@ -152,6 +153,28 @@ mod tests {
 
     fn example_facts() -> HistoryFacts {
         HistoryFacts::new(vec![example_commit("Rename a file")])
+    }
+
+    #[test]
+    fn history_facts_id_serializes_revision_as_a_validated_string() {
+        let id = id(REPO_ID, "revision", HEAD);
+        let expected = serde_json::json!({
+            "repo_id": REPO_ID,
+            "revision": "revision",
+            "head": HEAD,
+        });
+        assert_eq!(serde_json::to_value(&id).unwrap(), expected);
+        assert_eq!(
+            serde_json::from_value::<HistoryFactsId>(expected).unwrap(),
+            id
+        );
+
+        let invalid = serde_json::json!({
+            "repo_id": REPO_ID,
+            "revision": "../revision",
+            "head": HEAD,
+        });
+        assert!(serde_json::from_value::<HistoryFactsId>(invalid).is_err());
     }
 
     #[test]
@@ -221,11 +244,15 @@ mod tests {
             .await
             .unwrap();
         let revision = &published.revision;
-        let id = id(REPO_ID, revision, HEAD);
+        let id = HistoryFactsId {
+            repo_id: REPO_ID,
+            revision: revision.clone(),
+            head,
+        };
 
         assert_eq!(read_history_facts(&store, &id).await.unwrap(), Some(facts));
         let bytes = store
-            .get(&manifest_key(REPO_ID, revision).into())
+            .get(&manifest_key(REPO_ID, revision.as_str()).into())
             .await
             .unwrap()
             .bytes()
@@ -234,7 +261,9 @@ mod tests {
         let manifest: Manifest = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(manifest.segments.len(), 2);
 
-        delete_shard(&store, REPO_ID, revision).await.unwrap();
+        delete_shard(&store, REPO_ID, revision.as_str())
+            .await
+            .unwrap();
         assert_eq!(read_history_facts(&store, &id).await.unwrap(), None);
     }
 }

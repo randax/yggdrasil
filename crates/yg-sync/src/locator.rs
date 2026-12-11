@@ -1,5 +1,6 @@
 //! Parsing repository URLs into a Forge root plus repo slug.
 
+use crate::CloneUrl;
 use crate::forge::Forge;
 use crate::forge::ForgeRegistry;
 use crate::forge::git_generic::GitForge;
@@ -154,8 +155,8 @@ impl RepoLocator {
     }
 
     /// The URL workers clone/fetch from.
-    pub fn clone_url(&self) -> String {
-        join_clone_url(&self.base_url, &self.slug)
+    pub fn clone_url(&self) -> CloneUrl {
+        CloneUrl::join(&self.base_url, &self.slug)
     }
 }
 
@@ -230,15 +231,6 @@ impl UnclassifiedRepoLocator {
     }
 }
 
-/// The single derivation of a clone URL from its stored halves — used by
-/// [`RepoLocator::clone_url`] and the worker re-deriving it from a claim.
-/// Strips one trailing slash from the base so the degenerate `file:///`
-/// forge root doesn't join into a doubled slash.
-pub fn join_clone_url(base_url: &str, slug: &str) -> String {
-    let base = base_url.strip_suffix('/').unwrap_or(base_url);
-    format!("{base}/{slug}")
-}
-
 /// Validate and normalize a Forge API repository slug with the same generic
 /// path rules used by manual repository URL registration.
 pub(crate) fn normalize_repo_slug(slug: &str) -> Result<String, LocatorError> {
@@ -289,7 +281,10 @@ mod tests {
         assert_eq!(locator.kind, "github");
         assert_eq!(locator.base_url, "https://github.com");
         assert_eq!(locator.slug, "acme/widgets");
-        assert_eq!(locator.clone_url(), "https://github.com/acme/widgets");
+        assert_eq!(
+            locator.clone_url().as_str(),
+            "https://github.com/acme/widgets"
+        );
     }
 
     #[test]
@@ -349,7 +344,10 @@ mod tests {
         assert_eq!(locator.kind, "git");
         assert_eq!(locator.base_url, "file:///tmp/fixtures");
         assert_eq!(locator.slug, "acme/widgets");
-        assert_eq!(locator.clone_url(), "file:///tmp/fixtures/acme/widgets");
+        assert_eq!(
+            locator.clone_url().as_str(),
+            "file:///tmp/fixtures/acme/widgets"
+        );
     }
 
     #[test]
@@ -358,7 +356,7 @@ mod tests {
         let locator = parsed("file:///acme/widgets");
         assert_eq!(locator.slug, "acme/widgets");
         assert_eq!(
-            locator.clone_url(),
+            locator.clone_url().as_str(),
             "file:///acme/widgets",
             "joining must not double the slash after a bare file:/// root"
         );

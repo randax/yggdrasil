@@ -237,11 +237,11 @@ where
     // revisions deliberately miss this fastpath: the locked state check below
     // remains authoritative and decides deferral.
     let before_lock = prepare_or_reuse_published(
-        || control.revision_state(repo_id, &revision),
+        || control.revision_state(repo_id, revision.as_str()),
         || yg_shard::published_shard(store, repo_id, commit),
         || async {
             control
-                .lock_revision(repo_id, &revision)
+                .lock_revision(repo_id, revision.as_str())
                 .await
                 .context("locking the Shard revision for publication")
         },
@@ -260,10 +260,10 @@ where
     // Only publication needs serialization: after taking the lock, re-check
     // reclamation and existing publication before the first object write.
     let operation = control
-        .lock_revision(repo_id, &revision)
+        .lock_revision(repo_id, revision.as_str())
         .await
         .context("locking the Shard revision for publication")?;
-    if control.revision_state(repo_id, &revision).await? == Some(ShardState::Reclaiming) {
+    if control.revision_state(repo_id, revision.as_str()).await? == Some(ShardState::Reclaiming) {
         return Ok(Publication(Attempt::ReclamationInProgress { operation }));
     }
     // Revisions are deterministic per commit: a publisher that won while this
@@ -531,7 +531,7 @@ mod tests {
                 // Present for the lock-free probe, gone once the lock is held.
                 let first = probes.fetch_add(1, Ordering::SeqCst) == 0;
                 Ok(first.then(|| PublishedShard {
-                    revision: "revision".to_string(),
+                    revision: yg_revision::Revision::try_from("revision").unwrap(),
                     manifest_key: "manifest".to_string(),
                     node_count: 0,
                     edge_count: 0,

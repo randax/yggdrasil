@@ -1481,7 +1481,7 @@ async fn index_lease_renewal_is_fenced_the_same_way() {
             .complete_index(
                 &stale,
                 yg_control::ShardRecord {
-                    revision: "stale-rev-syntactic-v0",
+                    revision: &yg_revision::Revision::try_from("stale-rev-syntactic-v0").unwrap(),
                     manifest_key: "stale/manifest",
                     commit_sha: &common::oid("feedface0000000000000000000000000000feed"),
                     provenance_level: "syntactic",

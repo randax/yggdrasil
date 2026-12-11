@@ -49,7 +49,7 @@ async fn index_head(h: &Harness, depth: Option<u32>) {
     let status = admin_status_body(&h.base).await;
     assert_eq!(
         status["repos"][0]["shard"]["revision"],
-        yg_shard::syntactic_revision(&common::oid(&head)),
+        yg_shard::syntactic_revision(&common::oid(&head)).as_str(),
         "new head must be indexed: {status}"
     );
 }
@@ -332,6 +332,7 @@ async fn current_facts_key(h: &Harness) -> object_store::path::Path {
     .fetch_one(&pool)
     .await
     .unwrap();
+    let revision = yg_revision::Revision::try_from(revision).unwrap();
     object_store::path::Path::from(yg_shard::history_facts_key(repo_id, &revision))
 }
 

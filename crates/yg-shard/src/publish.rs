@@ -17,6 +17,7 @@ use crate::manifest::{
 };
 use crate::write::{PreparedShard, prepare_shard, read_graph_counts};
 use yg_oid::ObjectId;
+use yg_revision::Revision;
 
 /// A Shard that made it to object storage, ready to be recorded in the
 /// control plane. Commit and pass aren't carried: both entry points
@@ -24,7 +25,7 @@ use yg_oid::ObjectId;
 /// about and [`SYNTACTIC_PASS`], so the caller already holds them.
 #[derive(Debug, Clone)]
 pub struct PublishedShard {
-    pub revision: String,
+    pub revision: Revision,
     pub manifest_key: String,
     pub node_count: i64,
     pub edge_count: i64,
@@ -155,7 +156,7 @@ pub async fn published_shard(
     commit: &ObjectId,
 ) -> anyhow::Result<Option<PublishedShard>> {
     let revision = syntactic_revision(commit);
-    let manifest_key = manifest_key(repo_id, &revision);
+    let manifest_key = manifest_key(repo_id, revision.as_str());
     let bytes = match store.get(&manifest_key.as_str().into()).await {
         Ok(get) => get
             .bytes()
@@ -228,9 +229,9 @@ pub async fn publish_shard(
     prepared: PreparedShard,
 ) -> anyhow::Result<PublishedShard> {
     let revision = syntactic_revision(commit);
-    let manifest_key = manifest_key(repo_id, &revision);
-    let graph_key = object_store::path::Path::from(graph_segment_key(repo_id, &revision));
-    let fts_key = object_store::path::Path::from(fts_segment_key(repo_id, &revision));
+    let manifest_key = manifest_key(repo_id, revision.as_str());
+    let graph_key = object_store::path::Path::from(graph_segment_key(repo_id, revision.as_str()));
+    let fts_key = object_store::path::Path::from(fts_segment_key(repo_id, revision.as_str()));
     let PreparedShard {
         graph_bytes,
         graph_segment: local_segment,

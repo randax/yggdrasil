@@ -7,6 +7,7 @@ use anyhow::Context;
 use yg_control::{JobStage, StageRecorder, StageTimer};
 use yg_oid::ObjectId;
 
+use crate::CloneUrl;
 use crate::forge::GitAuth;
 
 mod integrity;
@@ -30,12 +31,16 @@ pub use version::{GitVersion, require_supported_git};
 /// Resolve the Forge token for a clone: read the env var the control
 /// plane names, if any. Defense in depth: whatever the control plane
 /// says, a Forge token only ever travels over TLS.
-pub fn forge_token(token_env: Option<&str>, clone_url: &str) -> Option<String> {
+pub fn forge_token(token_env: Option<&str>, clone_url: &CloneUrl) -> Option<String> {
+    forge_token_if_tls(token_env, clone_url.uses_tls())
+}
+
+pub(crate) fn forge_token_if_tls(token_env: Option<&str>, uses_tls: bool) -> Option<String> {
     token_env
         .and_then(|var| std::env::var(var).ok())
         .map(|token| token.trim().to_string())
         .filter(|token| !token.is_empty())
-        .filter(|_| clone_url.starts_with("https://"))
+        .filter(|_| uses_tls)
 }
 
 /// The commit a remote's default branch (HEAD) points at, read with a
@@ -44,10 +49,10 @@ pub fn forge_token(token_env: Option<&str>, clone_url: &str) -> Option<String> {
 /// when the remote advertises no HEAD commit (an empty repo, an unborn
 /// default branch).
 pub async fn remote_head_commit(
-    clone_url: &str,
+    clone_url: &CloneUrl,
     auth: Option<&GitAuth>,
 ) -> anyhow::Result<Option<ObjectId>> {
-    let args = ["ls-remote", clone_url, "HEAD"];
+    let args = ["ls-remote", clone_url.as_str(), "HEAD"];
     let out = GitRun::without_repository(GitOperation::LsRemote, &args)
         .auth(auth)
         .run()
@@ -324,7 +329,7 @@ impl GitFetcher {
         let mut args: Vec<&str> = vec!["clone", "--bare", "--quiet", "--filter=blob:none"];
         args.extend(depth_arg.as_deref());
         let partial_str = partial.to_str().context("git cache path is not UTF-8")?;
-        args.extend([clone_url, partial_str]);
+        args.extend([clone_url.as_str(), partial_str]);
         let cloned_into_place = async {
             GitRun::without_repository(GitOperation::Clone, &args)
                 .auth(source.auth)
@@ -391,7 +396,7 @@ enum RemoteHead {
 
 async fn remote_head(source: &MirrorSource<'_>) -> anyhow::Result<RemoteHead> {
     let clone_url = source.clone_url;
-    let args = ["ls-remote", "--symref", clone_url, "HEAD"];
+    let args = ["ls-remote", "--symref", clone_url.as_str(), "HEAD"];
     let out = GitRun::without_repository(GitOperation::LsRemote, &args)
         .auth(source.auth)
         .run()

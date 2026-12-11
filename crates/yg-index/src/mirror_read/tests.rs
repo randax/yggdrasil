@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use yg_oid::ObjectId;
-use yg_sync::{BlobHydrationError, MirrorSource};
+use yg_sync::{BlobHydrationError, CloneUrl, MirrorSource};
 
 use super::checked_local_read;
 use crate::checkout::{TreeExtractionError, extract_tree};
@@ -29,7 +29,7 @@ fn fixture_git(dir: &Path, args: &[&str]) -> String {
 /// A served repository holding one committed file.
 struct Remote {
     dir: tempfile::TempDir,
-    url: String,
+    url: CloneUrl,
     commit: ObjectId,
 }
 
@@ -44,7 +44,10 @@ impl Remote {
         fixture_git(path, &["add", "file.txt"]);
         fixture_git(path, &["commit", "--quiet", "-m", "initial"]);
         let commit = ObjectId::try_from(fixture_git(path, &["rev-parse", "HEAD"])).unwrap();
-        let url = format!("file://{}", path.display());
+        let url = CloneUrl::join(
+            &format!("file://{}", path.parent().unwrap().display()),
+            path.file_name().unwrap().to_str().unwrap(),
+        );
         Self { dir, url, commit }
     }
 

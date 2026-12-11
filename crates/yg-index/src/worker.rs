@@ -6,7 +6,7 @@ use std::time::Duration;
 use anyhow::Context;
 use object_store::ObjectStore;
 use yg_control::{ControlPlane, JobStage, StageRecorder, time_stage};
-use yg_sync::MirrorSource;
+use yg_sync::{CloneUrl, MirrorSource};
 
 use crate::Metrics;
 use crate::checkout::extract_tree;
@@ -203,7 +203,7 @@ impl IndexWorker {
         let commit = &job.commit;
         let _serialize_same_mirror =
             yg_sync::lock_mirror(&self.git_cache, job.repo_id, INDEX_LEASE).await?;
-        let clone_url = yg_sync::join_clone_url(job.base_url.as_str(), &job.slug);
+        let clone_url = CloneUrl::join(job.base_url.as_str(), &job.slug);
         let forge = yg_sync::forge::builtin().for_kind(&job.forge_kind);
         let auth = yg_sync::forge_token(job.token_env.as_deref(), &clone_url)
             .map(|token| forge.git_auth(token));

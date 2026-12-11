@@ -4164,6 +4164,7 @@ dependencies = [
  "yg-control",
  "yg-index",
  "yg-oid",
+ "yg-revision",
  "yg-shard",
  "yg-sync",
  "yg-verbs",
@@ -4182,6 +4183,7 @@ dependencies = [
  "tokio",
  "url",
  "yg-oid",
+ "yg-revision",
 ]
 
 [[package]]
@@ -4210,6 +4212,7 @@ dependencies = [
  "tree-sitter-typescript",
  "yg-control",
  "yg-oid",
+ "yg-revision",
  "yg-shard",
  "yg-sync",
 ]
@@ -4220,6 +4223,15 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "yg-revision"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "yg-oid",
 ]
 
 [[package]]
@@ -4241,6 +4253,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "yg-oid",
+ "yg-revision",
  "zstd",
 ]
 

@@ -28,7 +28,14 @@ fn remote_with_one_commit(remote: &Path) -> String {
     fixture_git(remote, &["rev-parse", "HEAD"])
 }
 
-fn source(clone_url: &str) -> MirrorSource<'_> {
+fn local_clone_url(path: &Path) -> CloneUrl {
+    CloneUrl::join(
+        path.parent().unwrap().to_str().unwrap(),
+        path.file_name().unwrap().to_str().unwrap(),
+    )
+}
+
+fn source(clone_url: &CloneUrl) -> MirrorSource<'_> {
     MirrorSource {
         clone_url,
         auth: None,
@@ -39,7 +46,7 @@ fn source(clone_url: &str) -> MirrorSource<'_> {
 #[tokio::test]
 async fn sync_records_clone_and_fetch_stages_including_failures() {
     let remote = tempfile::tempdir().unwrap();
-    let remote_path = remote.path().to_str().unwrap();
+    let remote_url = local_clone_url(remote.path());
     let expected_head = remote_with_one_commit(remote.path());
     let cache = tempfile::tempdir().unwrap();
     let fetcher = GitFetcher::new(cache.path());
@@ -49,7 +56,7 @@ async fn sync_records_clone_and_fetch_stages_including_failures() {
         .unwrap();
     for kind in [SyncKind::Cloned, SyncKind::Fetched] {
         let result = fetcher
-            .sync(1, &source(remote_path), &recorder)
+            .sync(1, &source(&remote_url), &recorder)
             .await
             .unwrap();
         assert_eq!(result.head.as_str(), expected_head);
@@ -61,7 +68,7 @@ async fn sync_records_clone_and_fetch_stages_including_failures() {
     // remote permits exactly one re-clone.
     std::fs::write(mirror.join("refs/heads/main"), b"garbage\n").unwrap();
     let healed = fetcher
-        .sync(1, &source(remote_path), &recorder)
+        .sync(1, &source(&remote_url), &recorder)
         .await
         .unwrap();
     assert_eq!(healed.kind, SyncKind::Cloned);
@@ -70,16 +77,12 @@ async fn sync_records_clone_and_fetch_stages_including_failures() {
     // The persistent marker must survive an unreachable remote, then
     // trigger a clone rather than another fetch when the remote returns.
     mark_mirror_for_rebuild(&mirror).unwrap();
-    let missing = cache
-        .path()
-        .join("nonexistent")
-        .to_string_lossy()
-        .into_owned();
+    let missing = CloneUrl::join(cache.path().to_str().unwrap(), "nonexistent");
     assert!(fetcher.sync(1, &source(&missing), &recorder).await.is_err());
     assert!(mirror_needs_rebuild(&mirror));
     assert_eq!(
         fetcher
-            .sync(1, &source(remote_path), &recorder)
+            .sync(1, &source(&remote_url), &recorder)
             .await
             .unwrap()
             .kind,
@@ -117,7 +120,7 @@ async fn sync_records_clone_and_fetch_stages_including_failures() {
 #[tokio::test]
 async fn a_failed_fetch_keeps_a_healthy_mirror_and_reports_its_own_error() {
     let remote = tempfile::tempdir().unwrap();
-    let remote_path = remote.path().to_str().unwrap();
+    let remote_url = local_clone_url(remote.path());
     remote_with_one_commit(remote.path());
     let cache = tempfile::tempdir().unwrap();
     let fetcher = GitFetcher::new(cache.path());
@@ -126,7 +129,7 @@ async fn a_failed_fetch_keeps_a_healthy_mirror_and_reports_its_own_error() {
         .await
         .unwrap();
     fetcher
-        .sync(3, &source(remote_path), &recorder)
+        .sync(3, &source(&remote_url), &recorder)
         .await
         .unwrap();
     let mirror = mirror_path(cache.path(), 3);
@@ -141,7 +144,7 @@ async fn a_failed_fetch_keeps_a_healthy_mirror_and_reports_its_own_error() {
 
     for _retry in 0..2 {
         let error = fetcher
-            .sync(3, &source(remote_path), &recorder)
+            .sync(3, &source(&remote_url), &recorder)
             .await
             .unwrap_err();
         assert!(
@@ -193,7 +196,7 @@ async fn localized_git_stderr_still_exposes_an_english_rate_limit() {
 #[tokio::test]
 async fn an_integrity_check_without_a_verdict_keeps_the_mirror() {
     let remote = tempfile::tempdir().unwrap();
-    let remote_path = remote.path().to_str().unwrap();
+    let remote_url = local_clone_url(remote.path());
     remote_with_one_commit(remote.path());
     let cache = tempfile::tempdir().unwrap();
     let fetcher = GitFetcher::new(cache.path());
@@ -202,7 +205,7 @@ async fn an_integrity_check_without_a_verdict_keeps_the_mirror() {
         .await
         .unwrap();
     fetcher
-        .sync(4, &source(remote_path), &recorder)
+        .sync(4, &source(&remote_url), &recorder)
         .await
         .unwrap();
     let mirror = mirror_path(cache.path(), 4);
@@ -211,7 +214,7 @@ async fn an_integrity_check_without_a_verdict_keeps_the_mirror() {
     std::fs::write(mirror.join("config"), b"[broken\n").unwrap();
 
     let error = fetcher
-        .sync(4, &source(remote_path), &recorder)
+        .sync(4, &source(&remote_url), &recorder)
         .await
         .unwrap_err();
     assert!(format!("{error:#}").contains("bad config"), "{error:#}");
@@ -229,10 +232,12 @@ async fn an_integrity_check_without_a_verdict_keeps_the_mirror() {
 #[tokio::test]
 async fn stale_git_locks_do_not_wedge_a_mirror() {
     let remote = tempfile::tempdir().unwrap();
-    let remote_path = remote.path().to_str().unwrap();
     remote_with_one_commit(remote.path());
     // Shallow clones need a transport that honours --depth.
-    let url = format!("file://{remote_path}");
+    let url = CloneUrl::join(
+        &format!("file://{}", remote.path().parent().unwrap().display()),
+        remote.path().file_name().unwrap().to_str().unwrap(),
+    );
     let shallow = MirrorSource {
         clone_url: &url,
         auth: None,

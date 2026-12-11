@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::*;
+use crate::CloneUrl;
 use crate::test_git::fixture_git as git;
 
 #[derive(Default)]
@@ -15,7 +16,7 @@ impl StageRecorder for ObservedStages {
 /// A served repository and a blobless mirror of it.
 struct Fixture {
     root: tempfile::TempDir,
-    url: String,
+    url: CloneUrl,
 }
 
 impl Fixture {
@@ -32,7 +33,7 @@ impl Fixture {
             &source,
             &["config", "uploadpack.allowAnySHA1InWant", any_object],
         );
-        let url = format!("file://{}", source.display());
+        let url = CloneUrl::join(&format!("file://{}", root.path().display()), "source");
         Self { root, url }
     }
 
@@ -60,7 +61,7 @@ impl Fixture {
                 "--quiet",
                 "--bare",
                 "--filter=blob:none",
-                &self.url,
+                self.url.as_str(),
                 mirror.to_str().unwrap(),
             ],
         );

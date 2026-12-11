@@ -330,7 +330,7 @@ mod tests {
 
         let task_cache = cache.clone();
         let revision = published.revision;
-        let request = tokio::spawn(async move { task_cache.fts_path(71, &revision).await });
+        let request = tokio::spawn(async move { task_cache.fts_path(71, revision.as_str()).await });
         seam.entered.notified().await;
         let archive = std::fs::read_dir(directory.path())
             .expect("read cache directory")
@@ -398,14 +398,14 @@ mod tests {
         };
         store
             .put(
-                &fts_segment_key(repo_id, &revision).into(),
+                &fts_segment_key(repo_id, revision.as_str()).into(),
                 invalid_archive.into(),
             )
             .await
             .expect("put invalid FTS fixture");
         store
             .put(
-                &manifest_key(repo_id, &revision).into(),
+                &manifest_key(repo_id, revision.as_str()).into(),
                 serde_json::to_vec(&manifest)
                     .expect("serialize manifest")
                     .into(),
@@ -416,7 +416,7 @@ mod tests {
         let directory = tempfile::tempdir().expect("cache directory");
         let cache = ShardCache::new(store, directory.path());
         cache
-            .fts_path(repo_id, &revision)
+            .fts_path(repo_id, revision.as_str())
             .await
             .expect_err("an invalid tar cannot materialize an FTS index");
 

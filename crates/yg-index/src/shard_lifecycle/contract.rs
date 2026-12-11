@@ -11,6 +11,7 @@ use object_store::ObjectStore;
 use object_store::path::Path;
 use yg_control::{NoopStageRecorder, ShardOperationFence, ShardState, SupersededShard};
 use yg_oid::ObjectId;
+use yg_revision::Revision;
 use yg_shard::{Edge, Graph, Node, PreparedShard, SearchDoc};
 
 use super::{
@@ -51,7 +52,7 @@ pub trait Harness {
     ) -> impl Future<Output = Option<<Self::Control as RevisionControl>::Job>>;
 
     /// The revision the repo's current-Shard pointer holds.
-    fn current_revision(&self) -> impl Future<Output = Option<String>>;
+    fn current_revision(&self) -> impl Future<Output = Option<Revision>>;
 
     /// What a GC sweep would find with no grace window.
     fn reclaimable(&self) -> impl Future<Output = Vec<SupersededShard>>;
@@ -73,7 +74,7 @@ pub async fn verify<H: Harness>(harness: impl AsyncFn() -> H) {
     only_an_old_rowless_prefix_is_reclaimed_as_an_orphan(&harness().await).await;
 }
 
-fn revision(commit: &ObjectId) -> String {
+fn revision(commit: &ObjectId) -> Revision {
     yg_shard::syntactic_revision(commit)
 }
 
@@ -111,7 +112,7 @@ async fn publish_and_settle<H: Harness>(harness: &H, commit: &ObjectId) -> Publi
 async fn state<H: Harness>(harness: &H, commit: &ObjectId) -> Option<ShardState> {
     harness
         .control()
-        .revision_state(harness.repo_id(), &revision(commit))
+        .revision_state(harness.repo_id(), revision(commit).as_str())
         .await
         .expect("revision state")
 }
@@ -130,7 +131,7 @@ async fn supersede_a_with_b<H: Harness>(harness: &H) -> SupersededShard {
     let mut reclaimable = harness.reclaimable().await;
     assert_eq!(reclaimable.len(), 1, "only A is superseded");
     let shard = reclaimable.remove(0);
-    assert_eq!(shard.revision, revision(&COMMIT_A));
+    assert_eq!(shard.revision, revision(&COMMIT_A).as_str());
     shard
 }
 
@@ -153,7 +154,7 @@ async fn preparation_never_holds_the_revision_lock<H: Harness>(harness: &H) {
         || async {
             let fence = harness
                 .control()
-                .try_lock_revision(harness.repo_id(), &revision(&COMMIT_A))
+                .try_lock_revision(harness.repo_id(), revision(&COMMIT_A).as_str())
                 .await
                 .expect("try lock")
                 .expect("preparing must not hold the revision lock");
@@ -328,7 +329,7 @@ async fn publishing_during_reclamation_republishes_after_it<H: Harness>(harness:
     let job = harness.claim_index(&COMMIT_A).await;
     let fence = harness
         .control()
-        .lock_revision(harness.repo_id(), &revision(&COMMIT_A))
+        .lock_revision(harness.repo_id(), revision(&COMMIT_A).as_str())
         .await
         .expect("lock");
 
@@ -340,9 +341,13 @@ async fn publishing_during_reclamation_republishes_after_it<H: Harness>(harness:
                 .await
                 .expect("begin reclaiming")
         );
-        yg_shard::delete_shard(harness.store(), harness.repo_id(), &revision(&COMMIT_A))
-            .await
-            .expect("delete objects");
+        yg_shard::delete_shard(
+            harness.store(),
+            harness.repo_id(),
+            revision(&COMMIT_A).as_str(),
+        )
+        .await
+        .expect("delete objects");
         assert!(
             harness
                 .control()
@@ -507,15 +512,15 @@ async fn only_an_old_rowless_prefix_is_reclaimed_as_an_orphan<H: Harness>(harnes
     };
 
     assert!(
-        !orphan(&revision(&COMMIT_A), later, grace).await,
+        !orphan(revision(&COMMIT_A).as_str(), later, grace).await,
         "a revision with a row is live"
     );
     assert!(artifact_exists(harness, &COMMIT_A).await);
     assert!(
-        !orphan(&rowless, SystemTime::now(), grace).await,
+        !orphan(rowless.as_str(), SystemTime::now(), grace).await,
         "a young prefix may be a publisher's write in progress"
     );
     assert!(artifact_exists(harness, &COMMIT_B).await);
-    assert!(orphan(&rowless, later, grace).await);
+    assert!(orphan(rowless.as_str(), later, grace).await);
     assert!(!artifact_exists(harness, &COMMIT_B).await);
 }
