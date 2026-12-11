@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use crate::cursor::{
-    self, CursorState, CursorStore, CursorVerb, Requester, SearchCursor, SearchKind, SearchMode,
-};
+use yg_control::Requester;
+
+use crate::cursor::{CursorState, CursorStore, SearchCursor, SearchMode};
 use crate::engine::{ShardResolver, VerbError};
 use crate::{DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT, MIN_PAGE_LIMIT, SearchRequest};
 
@@ -37,12 +37,13 @@ pub(crate) async fn search<R: ShardResolver + 'static>(
     requester: Requester,
     req: SearchRequest,
 ) -> Result<SearchWireResponse, VerbError> {
-    let binding = cursor::binding(requester, CursorVerb::Search);
-    let cursor = match cursor::resume(cursors, &binding, req.cursor).await? {
-        Some(CursorState::Search(cursor)) if cursor.agrees_with(&req) => Some(cursor),
-        Some(_) => return Err(VerbError::ExpiredCursor),
-        None => None,
-    };
+    let cursor = cursors.resume_search(&requester, req.cursor).await?;
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| !cursor.agrees_with(&req))
+    {
+        return Err(VerbError::ExpiredCursor);
+    }
     let limit = req
         .limit
         .map_or(DEFAULT_SEARCH_LIMIT, |limit| limit as usize);
@@ -61,20 +62,12 @@ pub(crate) async fn search<R: ShardResolver + 'static>(
     };
     let SearchCursor {
         query,
-        kinds: kind_values,
+        kinds,
         mode,
         targets,
         offset,
     } = cursor;
-    if offset >= MAX_SEARCH_WINDOW {
-        return Err(VerbError::ExpiredCursor);
-    }
     let page_limit = merge::clamped_page_limit(offset, limit);
-    let kind_strings = kind_values
-        .as_ref()
-        .map(|kinds| kinds.iter().map(|kind| kind.0.clone()).collect::<Vec<_>>());
-    let kinds =
-        fanout::parse_search_kinds(kind_strings.as_deref()).map_err(VerbError::BadRequest)?;
     if targets.is_empty() {
         return Ok(SearchWireResponse {
             hits: vec![],
@@ -86,7 +79,7 @@ pub(crate) async fn search<R: ShardResolver + 'static>(
         resolver.clone(),
         targets.clone(),
         query.clone(),
-        kinds,
+        kinds.clone(),
         target_provenance,
     )
     .await?;
@@ -101,14 +94,14 @@ pub(crate) async fn search<R: ShardResolver + 'static>(
     let next_cursor = if has_more && offset + page_limit < MAX_SEARCH_WINDOW {
         let state = CursorState::Search(SearchCursor {
             query,
-            kinds: kind_values,
+            kinds,
             mode,
             targets,
             offset: offset + page_limit,
         });
         Some(
             cursors
-                .mint(&binding, state)
+                .mint(&requester, state)
                 .await
                 .map_err(VerbError::Internal)?,
         )
@@ -146,11 +139,10 @@ async fn prepare_fresh_search(
             "search mode {mode:?} is not available; only \"lexical\" is supported (semantic and hybrid arrive with embeddings)"
         )));
     }
+    let kinds = fanout::parse_search_kinds(req.kinds.as_deref()).map_err(VerbError::BadRequest)?;
     Ok(SearchCursor {
         query,
-        kinds: req
-            .kinds
-            .map(|kinds| kinds.into_iter().map(SearchKind).collect()),
+        kinds,
         mode: SearchMode::Lexical,
         targets: fanout::dedup_targets(targets),
         offset: 0,
@@ -211,11 +203,11 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let store = cursor::MemoryCursorStore::default();
+            let store = crate::cursor::MemoryCursorStore::default();
             let requester = Requester::BootstrapAdmin;
             let handle = store
                 .mint(
-                    &cursor::binding(requester.clone(), CursorVerb::Search),
+                    &requester,
                     CursorState::Search(SearchCursor {
                         query: "query".to_string(),
                         kinds: None,

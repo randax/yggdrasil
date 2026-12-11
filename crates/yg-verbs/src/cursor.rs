@@ -4,16 +4,17 @@ use std::{fmt, future::Future, pin::Pin, str::FromStr};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
-use yg_control::ControlPlane;
+use yg_control::cursors::{CursorBinding, CursorReadError, CursorVerb, ViewFingerprint};
+use yg_control::{ControlPlane, Requester};
 
-pub use yg_control::cursors::{CursorBinding, CursorVerb, Requester, ViewFingerprint};
+use crate::VerbError;
 
 mod state;
+pub(crate) use state::SearchMode;
 pub use state::{CursorState, HistoryCursor, NeighborsCursor, SearchCursor};
-pub(crate) use state::{SearchKind, SearchMode};
 
 #[cfg(test)]
 mod tests;
@@ -112,21 +113,36 @@ impl<'de> Deserialize<'de> for CursorInput {
 }
 
 pub type CursorStoreFuture<'a, T> = Pin<Box<dyn Future<Output = anyhow::Result<T>> + Send + 'a>>;
+pub type CursorResumeFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<Option<T>, VerbError>> + Send + 'a>>;
 
 /// Store a typed continuation and read it back under its original binding.
-/// A missing, expired, or differently bound handle returns `None`.
+/// An absent input returns `None`. A missing, expired, or differently bound
+/// handle returns `VerbError::ExpiredCursor`.
 pub trait CursorStore: Send + Sync {
     fn mint<'a>(
         &'a self,
-        binding: &'a CursorBinding,
+        requester: &'a Requester,
         state: CursorState,
     ) -> CursorStoreFuture<'a, CursorHandle>;
 
-    fn resume<'a>(
+    fn resume_neighbors<'a>(
         &'a self,
-        binding: &'a CursorBinding,
-        handle: CursorHandle,
-    ) -> CursorStoreFuture<'a, Option<CursorState>>;
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, NeighborsCursor>;
+
+    fn resume_history<'a>(
+        &'a self,
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, HistoryCursor>;
+
+    fn resume_search<'a>(
+        &'a self,
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, SearchCursor>;
 }
 
 /// Shared control-plane storage, independent of any API process.
@@ -138,24 +154,41 @@ impl PostgresCursorStore {
     pub fn new(control: ControlPlane) -> Self {
         Self { control }
     }
+
+    async fn resume_state<T: DeserializeOwned + Send + Unpin + 'static>(
+        &self,
+        requester: &Requester,
+        verb: CursorVerb,
+        input: Option<CursorInput>,
+    ) -> Result<Option<T>, VerbError> {
+        resume(input, async move |handle| {
+            let binding = binding(requester, verb);
+            match self.control.resume_cursor(&handle.digest(), &binding).await {
+                Ok(state) => Ok(state),
+                Err(CursorReadError::InvalidState) => {
+                    tracing::warn!(?verb, "stored cursor state could not be decoded");
+                    Ok(None)
+                }
+                Err(CursorReadError::Database(error)) => Err(error.into()),
+            }
+        })
+        .await
+    }
 }
 
 impl CursorStore for PostgresCursorStore {
     fn mint<'a>(
         &'a self,
-        binding: &'a CursorBinding,
+        requester: &'a Requester,
         state: CursorState,
     ) -> CursorStoreFuture<'a, CursorHandle> {
         Box::pin(async move {
-            anyhow::ensure!(
-                binding.verb == state.verb(),
-                "cursor state does not match its Verb"
-            );
+            let binding = binding(requester, state.verb());
             for _ in 0..3 {
                 let handle = CursorHandle::generate()?;
                 if self
                     .control
-                    .insert_cursor(&handle.digest(), binding, &state)
+                    .insert_cursor(&handle.digest(), &binding, &state)
                     .await?
                 {
                     return Ok(handle);
@@ -165,44 +198,50 @@ impl CursorStore for PostgresCursorStore {
         })
     }
 
-    fn resume<'a>(
+    fn resume_neighbors<'a>(
         &'a self,
-        binding: &'a CursorBinding,
-        handle: CursorHandle,
-    ) -> CursorStoreFuture<'a, Option<CursorState>> {
-        Box::pin(async move {
-            Ok(self
-                .control
-                .resume_cursor(&handle.digest(), binding)
-                .await?)
-        })
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, NeighborsCursor> {
+        Box::pin(self.resume_state(requester, CursorVerb::Neighbors, input))
+    }
+
+    fn resume_history<'a>(
+        &'a self,
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, HistoryCursor> {
+        Box::pin(self.resume_state(requester, CursorVerb::History, input))
+    }
+
+    fn resume_search<'a>(
+        &'a self,
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, SearchCursor> {
+        Box::pin(self.resume_state(requester, CursorVerb::Search, input))
     }
 }
 
-pub(crate) fn binding(requester: Requester, verb: CursorVerb) -> CursorBinding {
+fn binding(requester: &Requester, verb: CursorVerb) -> CursorBinding {
     CursorBinding {
-        requester,
+        requester: requester.clone(),
         view: ViewFingerprint::all_indexed_repositories(),
         verb,
     }
 }
 
-pub(crate) async fn resume(
-    store: &dyn CursorStore,
-    binding: &CursorBinding,
+async fn resume<T>(
     input: Option<CursorInput>,
-) -> Result<Option<CursorState>, crate::VerbError> {
+    find: impl AsyncFnOnce(CursorHandle) -> anyhow::Result<Option<T>>,
+) -> Result<Option<T>, VerbError> {
     let Some(CursorInput(handle)) = input else {
         return Ok(None);
     };
-    let handle = handle.map_err(crate::VerbError::InvalidCursor)?;
-    let state = store
-        .resume(binding, handle)
+    let handle = handle.map_err(VerbError::InvalidCursor)?;
+    find(handle)
         .await
-        .map_err(crate::VerbError::Internal)?
-        .ok_or(crate::VerbError::ExpiredCursor)?;
-    if state.verb() != binding.verb {
-        return Err(crate::VerbError::ExpiredCursor);
-    }
-    Ok(Some(state))
+        .map_err(VerbError::Internal)?
+        .map(Some)
+        .ok_or(VerbError::ExpiredCursor)
 }

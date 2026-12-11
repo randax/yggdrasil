@@ -132,7 +132,8 @@ database Shard pointers cannot outpace the stored objects.
 
 Pagination cursors expire one hour after issuance. They can resume after an API
 restart or on another API server sharing the same Postgres and Shard storage.
-Worker GC deletes expired rows from `cursors`.
+API-serving processes (`api` and `all`) sweep expired rows from `cursors` every
+10 minutes. A leftover `YG_CURSOR_SECRET` environment variable is ignored.
 
 Workers repair their own mirrors in `server-git-cache`: stale git lock files
 are removed before each fetch, and a mirror git reports as damaged is

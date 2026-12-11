@@ -42,7 +42,7 @@ mod search;
 pub mod status;
 mod tools;
 
-pub use cursor::{CursorHandle, CursorInput, InvalidCursor, PostgresCursorStore, Requester};
+pub use cursor::{CursorHandle, CursorInput, InvalidCursor, PostgresCursorStore};
 pub use engine::{
     Engine, HistoryCommitView, HistoryResponse, NeighborsResponse, PinnedShard, ResolveError,
     ResolvedFts, ResolvedFuzzyShard, ResolvedShard, ShardResolver, VerbError,

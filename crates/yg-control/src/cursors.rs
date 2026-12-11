@@ -3,22 +3,14 @@
 use serde::{Serialize, de::DeserializeOwned};
 use sqlx::types::Json;
 
-use crate::{ControlPlane, MemberName};
+use crate::{ControlPlane, Requester};
 
 const CURSOR_LIFETIME_SECONDS: f64 = 3600.0;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Requester {
-    BootstrapAdmin,
-    Member(MemberName),
-}
-
-impl Requester {
-    fn columns(&self) -> (&'static str, Option<&str>) {
-        match self {
-            Self::BootstrapAdmin => ("bootstrap_admin", None),
-            Self::Member(member) => ("member", Some(member.as_str())),
-        }
+fn requester_columns(requester: &Requester) -> (&'static str, Option<&str>) {
+    match requester {
+        Requester::BootstrapAdmin => ("bootstrap_admin", None),
+        Requester::Member(member) => ("member", Some(member.as_str())),
     }
 }
 
@@ -56,6 +48,14 @@ pub struct CursorBinding {
     pub verb: CursorVerb,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum CursorReadError {
+    #[error("stored cursor state could not be decoded")]
+    InvalidState,
+    #[error(transparent)]
+    Database(sqlx::Error),
+}
+
 impl ControlPlane {
     /// Insert a continuation. A digest collision leaves the old row intact.
     pub async fn insert_cursor<T: Serialize + Sync>(
@@ -64,7 +64,7 @@ impl ControlPlane {
         binding: &CursorBinding,
         state: &T,
     ) -> Result<bool, sqlx::Error> {
-        let (kind, member) = binding.requester.columns();
+        let (kind, member) = requester_columns(&binding.requester);
         let inserted = sqlx::query(
             "INSERT INTO cursors
                  (handle_sha256, requester_kind, member, view_fingerprint, verb, state, expires_at)
@@ -88,8 +88,8 @@ impl ControlPlane {
         &self,
         digest: &[u8; 32],
         binding: &CursorBinding,
-    ) -> Result<Option<T>, sqlx::Error> {
-        let (kind, member) = binding.requester.columns();
+    ) -> Result<Option<T>, CursorReadError> {
+        let (kind, member) = requester_columns(&binding.requester);
         let state = sqlx::query_scalar::<_, Json<T>>(
             "SELECT state FROM cursors
              WHERE handle_sha256 = $1
@@ -105,7 +105,12 @@ impl ControlPlane {
         .bind(binding.view.0)
         .bind(binding.verb.as_str())
         .fetch_optional(&self.pool)
-        .await?;
+        .await
+        .map_err(|error| match error {
+            // The sole selected column is the non-null JSONB state.
+            sqlx::Error::ColumnDecode { .. } => CursorReadError::InvalidState,
+            error => CursorReadError::Database(error),
+        })?;
         Ok(state.map(|Json(state)| state))
     }
 

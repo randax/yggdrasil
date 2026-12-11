@@ -22,7 +22,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use yg_verbs::Requester;
+use yg_control::Requester;
 
 use crate::AppState;
 use crate::MetricsServerState;

@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
+use yg_shard::NodeKind;
 
 use super::CursorVerb;
 use crate::{
@@ -9,8 +10,8 @@ use crate::{
 };
 
 /// A pinned request shape and the position from which it can resume.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "verb", content = "position", rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
 pub enum CursorState {
     Neighbors(NeighborsCursor),
     History(HistoryCursor),
@@ -44,9 +45,7 @@ impl NeighborsCursor {
         }
 
         let shape = &self.shape;
-        req.id
-            .as_ref()
-            .is_none_or(|id| Some(id) == shape.id.as_ref())
+        req.id == shape.id
             && req
                 .repo
                 .as_ref()
@@ -87,7 +86,7 @@ pub struct HistoryCursor {
 
 impl HistoryCursor {
     pub(crate) fn agrees_with(&self, req: &HistoryRequest, since: Option<i64>) -> bool {
-        req.id.as_deref().is_none_or(|id| id == self.id)
+        req.id == self.id
             && req
                 .repo
                 .as_ref()
@@ -104,7 +103,7 @@ impl HistoryCursor {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchCursor {
     pub(crate) query: String,
-    pub(crate) kinds: Option<Vec<SearchKind>>,
+    pub(crate) kinds: Option<Vec<NodeKind>>,
     pub(crate) mode: SearchMode,
     pub(crate) targets: Vec<SearchTarget>,
     pub(crate) offset: usize,
@@ -124,11 +123,6 @@ impl SearchMode {
     }
 }
 
-/// A node-kind spelling validated by the search vocabulary gate.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct SearchKind(pub(crate) String);
-
 impl SearchCursor {
     pub(crate) fn agrees_with(&self, req: &SearchRequest) -> bool {
         req.query
@@ -144,7 +138,7 @@ impl SearchCursor {
                         .kinds
                         .iter()
                         .flatten()
-                        .map(|kind| kind.0.as_str())
+                        .map(|kind| kind.as_str())
                         .collect()
             })
             && req.repos.as_deref().is_none_or(|repos| {

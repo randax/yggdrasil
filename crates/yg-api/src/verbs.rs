@@ -11,10 +11,10 @@ use std::sync::Arc;
 use axum::Extension;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use yg_control::{ControlPlane, ShardState};
+use yg_control::{ControlPlane, Requester, ShardState};
 use yg_verbs::{
-    PinnedShard, RepoQualifier, Requester, ResolveError, ResolvedFts, ResolvedFuzzyShard,
-    ResolvedShard, SearchTarget, SearchTargetProvenance, ShardResolver, ShardRevision,
+    PinnedShard, RepoQualifier, ResolveError, ResolvedFts, ResolvedFuzzyShard, ResolvedShard,
+    SearchTarget, SearchTargetProvenance, ShardResolver, ShardRevision,
 };
 
 use crate::AppState;
@@ -288,7 +288,8 @@ mod tests {
 
     use object_store::ObjectStoreExt;
     use yg_verbs::cursor::{
-        CursorBinding, CursorHandle, CursorState, CursorStore, CursorStoreFuture,
+        CursorHandle, CursorInput, CursorResumeFuture, CursorState, CursorStore, CursorStoreFuture,
+        HistoryCursor, NeighborsCursor, SearchCursor,
     };
 
     struct UnexpectedCursorStore;
@@ -296,17 +297,33 @@ mod tests {
     impl CursorStore for UnexpectedCursorStore {
         fn mint<'a>(
             &'a self,
-            _binding: &'a CursorBinding,
+            _requester: &'a Requester,
             _state: CursorState,
         ) -> CursorStoreFuture<'a, CursorHandle> {
             panic!("the node Verb never mints a cursor")
         }
 
-        fn resume<'a>(
+        fn resume_neighbors<'a>(
             &'a self,
-            _binding: &'a CursorBinding,
-            _handle: CursorHandle,
-        ) -> CursorStoreFuture<'a, Option<CursorState>> {
+            _requester: &'a Requester,
+            _input: Option<CursorInput>,
+        ) -> CursorResumeFuture<'a, NeighborsCursor> {
+            panic!("the node Verb never resumes a cursor")
+        }
+
+        fn resume_history<'a>(
+            &'a self,
+            _requester: &'a Requester,
+            _input: Option<CursorInput>,
+        ) -> CursorResumeFuture<'a, HistoryCursor> {
+            panic!("the node Verb never resumes a cursor")
+        }
+
+        fn resume_search<'a>(
+            &'a self,
+            _requester: &'a Requester,
+            _input: Option<CursorInput>,
+        ) -> CursorResumeFuture<'a, SearchCursor> {
             panic!("the node Verb never resumes a cursor")
         }
     }

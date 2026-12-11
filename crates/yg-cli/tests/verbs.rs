@@ -661,7 +661,9 @@ async fn a_cursor_replayed_against_a_different_request_is_rejected() {
     // remembers) continues the walk. Only the page size is
     // per-request: omitted here, the default swallows the remaining
     // three symbols in one page.
-    let body = h.verb_ok("neighbors", json!({ "cursor": cursor })).await;
+    let body = h
+        .verb_ok("neighbors", json!({ "id": id, "cursor": cursor }))
+        .await;
     assert_eq!(body["nodes"].as_array().expect("nodes").len(), 3, "{body}");
     assert!(
         body["next_cursor"].is_null(),
@@ -714,6 +716,52 @@ async fn a_cursor_whose_revision_is_gone_says_expired_not_server_error() {
         .verb("neighbors", json!({ "id": id, "cursor": cursor }))
         .await;
     assert_eq!(revision_gone, expired);
+}
+
+#[tokio::test]
+async fn an_undecodable_cursor_state_is_expired_like_an_unknown_handle() {
+    use sha2::Digest;
+
+    let h = five_symbol_harness().await;
+    h.add_repo().await;
+    h.sync_and_index().await;
+
+    let id = format!("file:{}:lib.go", h.qualifier());
+    let first = h
+        .verb_ok("neighbors", json!({ "id": id, "limit": 1 }))
+        .await;
+    let cursor = next_cursor(&first).expect("a second page exists");
+    let pool = sqlx::PgPool::connect(&format!("{DEV_POSTGRES}/{}", h.db_name))
+        .await
+        .unwrap();
+    let digest = sha2::Sha256::digest(cursor.as_bytes());
+    let updated = sqlx::query("UPDATE cursors SET state = '{}'::jsonb WHERE handle_sha256 = $1")
+        .bind(digest.as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+
+    let undecodable = post_verb(
+        &h.base,
+        TEST_TOKEN,
+        "neighbors",
+        json!({ "id": id, "cursor": cursor }),
+    )
+    .await;
+    let unknown = post_verb(
+        &h.base,
+        TEST_TOKEN,
+        "neighbors",
+        json!({ "id": id, "cursor": "AAAAAAAAAAAAAAAAAAAAAA" }),
+    )
+    .await;
+    assert_eq!(unknown.status().as_u16(), 410);
+    assert_eq!(undecodable.status(), unknown.status());
+    assert_eq!(
+        undecodable.bytes().await.unwrap(),
+        unknown.bytes().await.unwrap()
+    );
 }
 
 #[tokio::test]
@@ -818,7 +866,7 @@ async fn a_cursor_is_bound_to_the_member_and_the_sweep_keeps_live_handles() {
         &h.base,
         &token,
         "neighbors",
-        json!({ "cursor": live_cursor }),
+        json!({ "id": id, "cursor": live_cursor }),
     )
     .await;
     assert_eq!(changed_view.status(), expired_status);

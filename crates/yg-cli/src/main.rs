@@ -71,8 +71,8 @@ enum Command {
     },
     /// Show a node's neighboring subgraph
     Neighbors {
-        #[arg(help = NODE_ADDRESS_HELP, required_unless_present = "cursor")]
-        id: Option<String>,
+        #[arg(help = NODE_ADDRESS_HELP)]
+        id: String,
         /// Repo qualifier for a bare symbol name
         #[arg(long)]
         repo: Option<String>,
@@ -100,11 +100,8 @@ enum Command {
     },
     /// Search the Knowledge Graph for symbols, code, and docs
     Search {
-        #[arg(
-            help = "Query, e.g. \"rate limit\"",
-            required_unless_present = "cursor"
-        )]
-        query: Option<String>,
+        #[arg(help = "Query, e.g. \"rate limit\"")]
+        query: String,
         /// Restrict to this node kind (repeatable), e.g. Symbol or File
         #[arg(long = "node-kinds")]
         kinds: Vec<String>,
@@ -124,8 +121,8 @@ enum Command {
     },
     /// Show the commits that touched a file (or a symbol's file), newest first
     History {
-        #[arg(help = NODE_ADDRESS_HELP, required_unless_present = "cursor")]
-        id: Option<String>,
+        #[arg(help = NODE_ADDRESS_HELP)]
+        id: String,
         /// Repo qualifier for a bare symbol name
         #[arg(long)]
         repo: Option<String>,
@@ -784,7 +781,7 @@ mod typed_render_tests {
 
 #[allow(clippy::too_many_arguments)]
 async fn neighbors(
-    id: Option<String>,
+    id: String,
     repo: Option<String>,
     path: Option<String>,
     direction: Option<String>,
@@ -865,7 +862,7 @@ async fn neighbors(
 
 #[allow(clippy::too_many_arguments)]
 async fn search(
-    query: Option<String>,
+    query: String,
     kinds: Vec<String>,
     repos: Vec<String>,
     limit: Option<u32>,
@@ -875,7 +872,7 @@ async fn search(
     let response = post_verb::<yg_verbs::SearchWireResponse>(
         "search",
         serde_json::to_value(yg_verbs::SearchRequest {
-            query,
+            query: Some(query),
             kinds: (!kinds.is_empty()).then_some(kinds),
             repos: (!repos.is_empty()).then_some(repos),
             mode: None,
@@ -927,7 +924,7 @@ fn plain_snippet(html: &str) -> String {
 }
 
 async fn history(
-    id: Option<String>,
+    id: String,
     repo: Option<String>,
     path: Option<String>,
     since: Option<String>,
@@ -2015,7 +2012,7 @@ where
 const POLL_JITTER_FRACTION: f64 = 0.2;
 
 /// On a fixed cadence, reclaim superseded Shards older than `grace`,
-/// retire terminal jobs older than `job_retention`, and remove expired cursors.
+/// and retire terminal jobs older than `job_retention`.
 /// Each sweep is best-effort. Failures are logged and retried on the next cycle.
 /// The queue-depth gauges refresh on the same cadence.
 async fn gc_loop(
@@ -2047,14 +2044,6 @@ async fn gc_loop(
                 error = format!("{e:#}"),
                 "terminal-job retention sweep failed; retrying next interval"
             );
-        }
-        match control.delete_expired_cursors().await {
-            Ok(cursors) if cursors > 0 => tracing::info!(cursors, "removed expired cursors"),
-            Ok(_) => {}
-            Err(e) => tracing::warn!(
-                error = format!("{e:#}"),
-                "expired-cursor sweep failed; retrying next interval"
-            ),
         }
         tokio::select! {
             _ = tokio::time::sleep(interval) => {}
@@ -2305,10 +2294,11 @@ mod cli_ux_tests {
     }
 
     #[test]
-    fn paged_verbs_accept_cursor_only_with_a_leading_hyphen() {
+    fn paged_verbs_accept_a_cursor_with_a_leading_hyphen() {
         for verb in ["neighbors", "history", "search"] {
-            assert!(Cli::try_parse_from(["yg", verb]).is_err());
-            let args = ["yg", verb, "--cursor", "-AAAAAAAAAAAAAAAAAAAAA", "--json"];
+            let cursor = "-AAAAAAAAAAAAAAAAAAAAA";
+            assert!(Cli::try_parse_from(["yg", verb, "--cursor", cursor]).is_err());
+            let args = ["yg", verb, "needle", "--cursor", cursor, "--json"];
             assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
         }
     }

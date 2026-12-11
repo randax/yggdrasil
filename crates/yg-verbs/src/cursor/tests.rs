@@ -23,18 +23,17 @@ struct Row {
 impl CursorStore for MemoryCursorStore {
     fn mint<'a>(
         &'a self,
-        binding: &'a CursorBinding,
+        requester: &'a Requester,
         state: CursorState,
     ) -> CursorStoreFuture<'a, CursorHandle> {
         Box::pin(async move {
-            anyhow::ensure!(binding.verb == state.verb());
             let handle = CursorHandle::generate()?;
             let mut rows = self.rows.lock().unwrap();
             let Entry::Vacant(row) = rows.entry(handle.digest()) else {
                 anyhow::bail!("cursor handle collision")
             };
             row.insert(Row {
-                binding: binding.clone(),
+                binding: binding(requester, state.verb()),
                 state,
                 expires_at: Instant::now() + TEST_LIFETIME,
             });
@@ -42,18 +41,66 @@ impl CursorStore for MemoryCursorStore {
         })
     }
 
-    fn resume<'a>(
+    fn resume_neighbors<'a>(
         &'a self,
-        binding: &'a CursorBinding,
-        handle: CursorHandle,
-    ) -> CursorStoreFuture<'a, Option<CursorState>> {
-        Box::pin(async move {
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, NeighborsCursor> {
+        Box::pin(self.resume_state(
+            requester,
+            CursorVerb::Neighbors,
+            input,
+            |state| match state {
+                CursorState::Neighbors(cursor) => Some(cursor.clone()),
+                _ => None,
+            },
+        ))
+    }
+
+    fn resume_history<'a>(
+        &'a self,
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, HistoryCursor> {
+        Box::pin(
+            self.resume_state(requester, CursorVerb::History, input, |state| match state {
+                CursorState::History(cursor) => Some(cursor.clone()),
+                _ => None,
+            }),
+        )
+    }
+
+    fn resume_search<'a>(
+        &'a self,
+        requester: &'a Requester,
+        input: Option<CursorInput>,
+    ) -> CursorResumeFuture<'a, SearchCursor> {
+        Box::pin(
+            self.resume_state(requester, CursorVerb::Search, input, |state| match state {
+                CursorState::Search(cursor) => Some(cursor.clone()),
+                _ => None,
+            }),
+        )
+    }
+}
+
+impl MemoryCursorStore {
+    async fn resume_state<T>(
+        &self,
+        requester: &Requester,
+        verb: CursorVerb,
+        input: Option<CursorInput>,
+        project: fn(&CursorState) -> Option<T>,
+    ) -> Result<Option<T>, VerbError> {
+        resume(input, async move |handle| {
+            let binding = binding(requester, verb);
             let rows = self.rows.lock().unwrap();
             Ok(rows
                 .get(&handle.digest())
-                .filter(|row| row.binding == *binding && row.expires_at > Instant::now())
-                .map(|row| row.state.clone()))
+                .filter(|row| row.binding == binding && row.expires_at > Instant::now())
+                .and_then(|row| project(&row.state)))
         })
+        .await
     }
 }
 
@@ -94,7 +141,7 @@ fn store_contract_mints_distinct_replayable_bound_handles() {
         .unwrap();
     runtime.block_on(async {
         let store = MemoryCursorStore::default();
-        let original = binding(Requester::BootstrapAdmin, CursorVerb::History);
+        let original = Requester::BootstrapAdmin;
         let state = CursorState::History(HistoryCursor {
             repo_id: 1,
             rev: ShardRevision::new("revision".to_string()),
@@ -109,29 +156,28 @@ fn store_contract_mints_distinct_replayable_bound_handles() {
         let next = store.mint(&original, state).await.unwrap();
         assert_ne!(handle, next);
         for _ in 0..2 {
-            let resumed = resume(&store, &original, Some(handle.into()))
+            let cursor = store
+                .resume_history(&original, Some(handle.into()))
                 .await
-                .unwrap();
-            let Some(CursorState::History(cursor)) = resumed else {
-                panic!("expected a history cursor")
-            };
+                .unwrap()
+                .expect("expected a history cursor");
             assert_eq!(cursor.rev.as_str(), "revision");
             assert_eq!(cursor.since, Some(100));
             assert_eq!(cursor.after_sha, "abc");
         }
 
         let member = Requester::Member(yg_control::MemberName::new("bootstrap_admin").unwrap());
-        let another_requester = binding(member, CursorVerb::History);
-        let another_verb = binding(Requester::BootstrapAdmin, CursorVerb::Neighbors);
-        for mismatch in [&another_requester, &another_verb] {
-            assert!(matches!(
-                resume(&store, mismatch, Some(handle.into())).await,
-                Err(VerbError::ExpiredCursor)
-            ));
-        }
+        assert!(matches!(
+            store.resume_history(&member, Some(handle.into())).await,
+            Err(VerbError::ExpiredCursor)
+        ));
+        assert!(matches!(
+            store.resume_neighbors(&original, Some(handle.into())).await,
+            Err(VerbError::ExpiredCursor)
+        ));
         let unknown = CursorHandle::generate().unwrap();
         assert!(matches!(
-            resume(&store, &original, Some(unknown.into())).await,
+            store.resume_history(&original, Some(unknown.into())).await,
             Err(VerbError::ExpiredCursor)
         ));
         store
@@ -142,10 +188,16 @@ fn store_contract_mints_distinct_replayable_bound_handles() {
             .unwrap()
             .expires_at = Instant::now();
         assert!(matches!(
-            resume(&store, &original, Some(handle.into())).await,
+            store.resume_history(&original, Some(handle.into())).await,
             Err(VerbError::ExpiredCursor)
         ));
-        assert!(store.resume(&original, next).await.unwrap().is_some());
+        assert!(
+            store
+                .resume_history(&original, Some(next.into()))
+                .await
+                .unwrap()
+                .is_some()
+        );
     });
 }
 
@@ -155,7 +207,7 @@ fn neighbors_shape_accepts_omissions_and_equivalent_spellings() {
         repo_id: 1,
         rev: ShardRevision::new("revision".to_string()),
         shape: crate::TraversalShape {
-            id: Some("Hello".to_string()),
+            id: "Hello".to_string(),
             repo: Some(crate::RepoQualifier::new(
                 "github.com/acme/widgets".to_string(),
             )),
@@ -168,7 +220,6 @@ fn neighbors_shape_accepts_omissions_and_equivalent_spellings() {
         after: "x".to_string(),
     };
     let mut request = cursor.shape.clone();
-    request.id = None;
     request.repo = None;
     request.path = None;
     request.direction = Some("both".to_string());
@@ -180,5 +231,8 @@ fn neighbors_shape_accepts_omissions_and_equivalent_spellings() {
     assert!(!cursor.agrees_with(&request));
     request.direction = None;
     request.path = Some(crate::SearchPath::new("tests/".to_string()));
+    assert!(!cursor.agrees_with(&request));
+    request.path = None;
+    request.id = "World".to_string();
     assert!(!cursor.agrees_with(&request));
 }

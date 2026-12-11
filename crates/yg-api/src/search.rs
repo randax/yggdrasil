@@ -8,7 +8,7 @@ use crate::wire::{Wire, WireJson};
 use axum::Extension;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use yg_verbs::Requester;
+use yg_control::Requester;
 
 /// `POST /v1/verbs/search` (RFC 0001 §7): lexical search over indexed repos.
 pub(crate) async fn verb_search(

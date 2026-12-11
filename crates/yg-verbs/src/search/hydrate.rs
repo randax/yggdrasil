@@ -216,7 +216,7 @@ mod tests {
             .block_on(super::super::search(
                 resolver.clone(),
                 &crate::cursor::MemoryCursorStore::default(),
-                crate::Requester::BootstrapAdmin,
+                yg_control::Requester::BootstrapAdmin,
                 SearchRequest {
                     query: Some("rate limit".to_string()),
                     kinds: None,

@@ -7,6 +7,7 @@ mod jobs;
 pub mod metrics;
 mod polling;
 mod repos;
+mod requester;
 mod shards;
 mod tokens;
 
@@ -33,6 +34,7 @@ pub use repos::{
     AddRepo, AddRepoOutcome, IndexedRepo, QualifierConflict, REPO_QUALIFIER_SQL, RepoSyncStatus,
     RepoVisibility, ValidatedAddRepo, VerbTarget, repo_qualifier,
 };
+pub use requester::Requester;
 pub use shards::{
     CurrentShard, SUPERSEDED_SHARDS_PAST_GRACE_SQL, ShardOperationFence, ShardOperationGuard,
     ShardRecord, ShardState, SupersededShard, finish_shard_operation,

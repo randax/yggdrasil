@@ -22,6 +22,7 @@ mod verbs;
 mod wire;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use axum::Router;
@@ -79,7 +80,7 @@ impl AppState {
     /// while detached search execution finishes or reaches its own bound.
     async fn search(
         &self,
-        requester: yg_verbs::Requester,
+        requester: yg_control::Requester,
         request: yg_verbs::SearchRequest,
     ) -> Result<yg_verbs::SearchWireResponse, yg_verbs::VerbError> {
         let timer = self.engine.metrics().timer(yg_verbs::Verb::Search);
@@ -199,6 +200,7 @@ async fn serve_with_metrics_registry_and_protection(
         metrics.shard_cache(),
         config.shard_cache_capacity,
     ));
+    let cursor_control = control.clone();
     let state = Arc::new(AppState {
         engine: Arc::new(yg_verbs::Engine::with_metrics(
             ShardAccess::new(control.clone(), shards.clone()),
@@ -317,7 +319,12 @@ async fn serve_with_metrics_registry_and_protection(
     let handle = tokio::spawn(async move {
         let result = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
-                let _ = shutdown_requested.await;
+                // Stop cursor maintenance when the API starts draining.
+                tokio::select! {
+                    biased;
+                    _ = shutdown_requested => {},
+                    _ = sweep_expired_cursors(&cursor_control) => {},
+                }
             })
             .await;
         if let Err(e) = &result {
@@ -331,6 +338,21 @@ async fn serve_with_metrics_registry_and_protection(
         handle,
         shutdown: Some(shutdown),
     })
+}
+
+const CURSOR_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+async fn sweep_expired_cursors(control: &ControlPlane) {
+    loop {
+        match control.delete_expired_cursors().await {
+            Ok(cursors) if cursors > 0 => tracing::debug!(cursors, "removed expired cursors"),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "expired-cursor sweep failed; retrying next interval")
+            }
+        }
+        tokio::time::sleep(CURSOR_SWEEP_INTERVAL).await;
+    }
 }
 
 /// Bind a worker-only Prometheus listener with the same access-policy choice

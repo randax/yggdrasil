@@ -236,7 +236,10 @@ async fn history_paginates_with_a_cursor_without_gaps_or_duplicates() {
         .await;
 
     let p2 = h
-        .verb_ok("history", json!({ "limit": 2, "cursor": cursor }))
+        .verb_ok(
+            "history",
+            json!({ "id": file, "limit": 2, "cursor": cursor }),
+        )
         .await;
     assert_eq!(subjects(&p2), ["c1"], "the page resumes without gap or dup");
     assert!(

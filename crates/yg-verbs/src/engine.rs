@@ -8,10 +8,10 @@
 //! encode the typed result or the sanitized [`VerbError`].
 
 use serde::{Deserialize, Serialize};
+use yg_control::Requester;
 
 use crate::cursor::{
-    self, CursorHandle, CursorState, CursorStore, CursorVerb, HistoryCursor, InvalidCursor,
-    NeighborsCursor, Requester,
+    CursorHandle, CursorState, CursorStore, HistoryCursor, InvalidCursor, NeighborsCursor,
 };
 use crate::search::{RepoQualifier, SearchTarget};
 use crate::{
@@ -431,19 +431,19 @@ impl<R: ShardResolver + 'static> Engine<R> {
         req: NeighborsRequest,
     ) -> Result<AddressedResponse<NeighborsResponse>, VerbError> {
         let timer = self.metrics.timer(crate::Verb::Neighbors);
-        let binding = cursor::binding(requester, CursorVerb::Neighbors);
-        let cursor = match cursor::resume(self.cursors.as_ref(), &binding, req.cursor).await? {
-            Some(CursorState::Neighbors(cursor)) if cursor.agrees_with(&req.shape) => Some(cursor),
-            Some(_) => return Err(VerbError::ExpiredCursor),
-            None => None,
-        };
+        let cursor = self
+            .cursors
+            .resume_neighbors(&requester, req.cursor)
+            .await?;
+        if cursor
+            .as_ref()
+            .is_some_and(|cursor| !cursor.agrees_with(&req.shape))
+        {
+            return Err(VerbError::ExpiredCursor);
+        }
         let shape = cursor
             .as_ref()
             .map_or(req.shape, |cursor| cursor.shape.clone());
-        let id = shape
-            .id
-            .clone()
-            .ok_or_else(|| VerbError::BadRequest("neighbors needs an id".to_string()))?;
         let direction = shape
             .direction
             .as_deref()
@@ -467,7 +467,12 @@ impl<R: ShardResolver + 'static> Engine<R> {
             revision: cursor.rev.clone(),
         });
         let resolved = self
-            .resolve_node_address(id, shape.repo.clone(), shape.path.clone(), pinned)
+            .resolve_node_address(
+                shape.id.clone(),
+                shape.repo.clone(),
+                shape.path.clone(),
+                pinned,
+            )
             .await?;
         let ResolvedAddress::Exact { shard, id } = resolved else {
             drop(timer);
@@ -490,7 +495,7 @@ impl<R: ShardResolver + 'static> Engine<R> {
             });
             Some(
                 self.cursors
-                    .mint(&binding, state)
+                    .mint(&requester, state)
                     .await
                     .map_err(VerbError::Internal)?,
             )
@@ -515,8 +520,7 @@ impl<R: ShardResolver + 'static> Engine<R> {
         req: HistoryRequest,
     ) -> Result<AddressedResponse<HistoryResponse>, VerbError> {
         let timer = self.metrics.timer(crate::Verb::History);
-        let binding = cursor::binding(requester, CursorVerb::History);
-        let cursor = cursor::resume(self.cursors.as_ref(), &binding, req.cursor).await?;
+        let cursor = self.cursors.resume_history(&requester, req.cursor).await?;
         let req_since = req
             .since
             .as_deref()
@@ -529,13 +533,12 @@ impl<R: ShardResolver + 'static> Engine<R> {
                     VerbError::BadRequest(error)
                 }
             })?;
-        let cursor = match cursor {
-            Some(CursorState::History(cursor)) if cursor.agrees_with(&req, req_since) => {
-                Some(cursor)
-            }
-            Some(_) => return Err(VerbError::ExpiredCursor),
-            None => None,
-        };
+        if cursor
+            .as_ref()
+            .is_some_and(|cursor| !cursor.agrees_with(&req, req_since))
+        {
+            return Err(VerbError::ExpiredCursor);
+        }
         let (id_str, repo, path, since) = match &cursor {
             Some(cursor) => (
                 cursor.id.clone(),
@@ -543,13 +546,7 @@ impl<R: ShardResolver + 'static> Engine<R> {
                 cursor.path.clone(),
                 cursor.since,
             ),
-            None => (
-                req.id
-                    .ok_or_else(|| VerbError::BadRequest("history needs an id".to_string()))?,
-                req.repo,
-                req.path,
-                req_since,
-            ),
+            None => (req.id, req.repo, req.path, req_since),
         };
         let limit = req.limit.map_or(DEFAULT_HISTORY_LIMIT, |l| l as usize);
         if !(MIN_PAGE_LIMIT..=MAX_HISTORY_LIMIT).contains(&limit) {
@@ -609,7 +606,7 @@ impl<R: ShardResolver + 'static> Engine<R> {
             });
             Some(
                 self.cursors
-                    .mint(&binding, state)
+                    .mint(&requester, state)
                     .await
                     .map_err(VerbError::Internal)?,
             )

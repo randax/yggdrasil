@@ -37,8 +37,7 @@ pub struct TraversalShape {
     /// Node id to traverse from, or a bare symbol name matched byte-for-byte
     /// and case-sensitively. Names shared by too many declarations are
     /// un-addressable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    pub id: String,
     /// Repo qualifier when `id` is a bare symbol name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoQualifier>,
@@ -83,8 +82,7 @@ pub struct HistoryRequest {
     /// File or Symbol node id, or a bare symbol name matched byte-for-byte and
     /// case-sensitively. Names shared by too many declarations are
     /// un-addressable.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
+    pub id: String,
     /// Repo qualifier when `id` is a bare symbol name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<RepoQualifier>,
