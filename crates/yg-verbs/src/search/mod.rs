@@ -18,8 +18,9 @@ pub use types::{
     SearchTargetProvenance, SearchWireResponse, ShardRevision,
 };
 
-/// The `mode` values the `search` tool schema advertises.
-pub const SEARCH_MODE_VALUES: &[&str] = &["lexical", "semantic", "hybrid"];
+/// The modes `search` advertises in its input schema: exactly the ones
+/// it accepts. Semantic and hybrid join the list when embeddings ship.
+pub const SEARCH_MODE_VALUES: &[&str] = &["lexical"];
 
 /// The deepest a search cursor may page and each repository may rank.
 const MAX_SEARCH_WINDOW: usize = 1000;
@@ -134,24 +135,44 @@ async fn prepare_fresh_search(
     }
     let targets = fanout::resolve_search_targets(resolver, req.repos.as_deref()).await?;
     let mode = req.mode.as_deref().unwrap_or("lexical");
-    if mode != "lexical" {
+    let Some(mode) = accepted_mode(mode) else {
         return Err(VerbError::BadRequest(format!(
             "search mode {mode:?} is not available; only \"lexical\" is supported (semantic and hybrid arrive with embeddings)"
         )));
-    }
+    };
     let kinds = fanout::parse_search_kinds(req.kinds.as_deref()).map_err(VerbError::BadRequest)?;
     Ok(SearchCursor {
         query,
         kinds,
-        mode: SearchMode::Lexical,
+        mode,
         targets: fanout::dedup_targets(targets),
         offset: 0,
     })
 }
 
+/// The mode a spelling names, if `search` accepts it.
+fn accepted_mode(mode: &str) -> Option<SearchMode> {
+    match mode {
+        "lexical" => Some(SearchMode::Lexical),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_advertised_modes_are_exactly_the_accepted_ones() {
+        let unadvertised = ["semantic", "hybrid", "future-mode"];
+        for mode in SEARCH_MODE_VALUES.iter().copied().chain(unadvertised) {
+            assert_eq!(
+                SEARCH_MODE_VALUES.contains(&mode),
+                accepted_mode(mode).is_some(),
+                "{mode}"
+            );
+        }
+    }
 
     struct EmptyResolver;
 

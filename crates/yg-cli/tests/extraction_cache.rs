@@ -132,6 +132,42 @@ async fn assert_moved_blob(h: &Harness) {
     assert_scoped_call(h, path, "new/helper.go").await;
 }
 
+/// Two separately built full-text indexes of the same tree score a
+/// document differently in the last float digit, which also reorders
+/// near-ties. So a warm answer must hold the same hits as the cold one,
+/// each with a score this close, in any order.
+const SCORE_TOLERANCE: f64 = 1e-4;
+
+fn hits_by_id(answer: &serde_json::Value) -> Vec<serde_json::Value> {
+    let mut hits = answer["hits"].as_array().unwrap().clone();
+    hits.sort_by_key(|hit| hit["id"].as_str().unwrap().to_owned());
+    hits
+}
+
+fn assert_same_search_answer(warm: &serde_json::Value, cold: &serde_json::Value, query: &str) {
+    assert!(warm["next_cursor"].is_null(), "{warm}");
+    let (warm_hits, cold_hits) = (hits_by_id(warm), hits_by_id(cold));
+    assert_eq!(
+        warm_hits.len(),
+        cold_hits.len(),
+        "search differs for {query}"
+    );
+    for (mut warm_hit, mut cold_hit) in warm_hits.into_iter().zip(cold_hits) {
+        let score = |hit: &mut serde_json::Value| {
+            let score = hit.as_object_mut().unwrap().remove("score");
+            score
+                .and_then(|score| score.as_f64())
+                .expect("a hit has a score")
+        };
+        let drift = (score(&mut warm_hit) - score(&mut cold_hit)).abs();
+        assert_eq!(warm_hit, cold_hit, "search differs for {query}");
+        assert!(
+            drift < SCORE_TOLERANCE,
+            "score differs for {query}: {warm_hit}"
+        );
+    }
+}
+
 async fn compare_with_cold(warm: &Harness) {
     // Keep the same fixture URL, as incremental_history.rs does, so the
     // external ids have identical qualifiers. A fresh fixture guard
@@ -163,11 +199,8 @@ async fn compare_with_cold(warm: &Harness) {
         let expected = cold.verb_ok("search", request.clone()).await;
         assert!(!expected["hits"].as_array().unwrap().is_empty(), "{query}");
         assert!(expected["next_cursor"].is_null(), "{expected}");
-        assert_eq!(
-            warm.verb_ok("search", request).await,
-            expected,
-            "search differs for {query}"
-        );
+        let answer = warm.verb_ok("search", request).await;
+        assert_same_search_answer(&answer, &expected, query);
     }
 
     let q = warm.qualifier();
