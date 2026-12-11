@@ -414,6 +414,10 @@ mod tests {
         bytes
     }
 
+    fn test_commit() -> yg_oid::ObjectId {
+        yg_oid::ObjectId::try_from("a".repeat(40)).expect("a valid object id")
+    }
+
     async fn fuzzy_fixture_result(
         names: &[&str],
         query: &str,
@@ -440,7 +444,7 @@ mod tests {
         let published = yg_shard::write_shard(
             store.as_ref(),
             TEST_REPO_ID,
-            query,
+            &test_commit(),
             yg_shard::Graph {
                 nodes,
                 edges: Vec::new(),
@@ -454,7 +458,7 @@ mod tests {
         let engine = yg_verbs::Engine::new(
             SequencingResolver {
                 cache: Arc::new(yg_shard::ShardCache::new(store, directory.path())),
-                revision: published.revision,
+                revision: published.revision.to_string(),
                 graph_calls: graph_calls.clone(),
                 graph_revision: Arc::new(std::sync::Mutex::new(None)),
             },
@@ -529,7 +533,7 @@ mod tests {
         let published = yg_shard::write_shard(
             store.as_ref(),
             TEST_REPO_ID,
-            "unique-fuzzy",
+            &test_commit(),
             yg_shard::Graph {
                 nodes: vec![graph_node.clone()],
                 edges: Vec::new(),
@@ -549,12 +553,12 @@ mod tests {
         let measurement_cache =
             yg_shard::ShardCache::new(store.clone(), measurement_directory.path());
         measurement_cache
-            .fts_path(TEST_REPO_ID, &published.revision)
+            .fts_path(TEST_REPO_ID, published.revision.as_str())
             .await
             .expect("measure unpacked FTS bundle");
         let fts_bytes = regular_file_bytes(measurement_directory.path());
         let graph_bytes = store
-            .head(&yg_shard::graph_segment_key(TEST_REPO_ID, &published.revision).into())
+            .head(&yg_shard::graph_segment_key(TEST_REPO_ID, published.revision.as_str()).into())
             .await
             .expect("published graph metadata")
             .size;
@@ -575,7 +579,7 @@ mod tests {
         let engine = yg_verbs::Engine::new(
             SequencingResolver {
                 cache,
-                revision: published.revision.clone(),
+                revision: published.revision.to_string(),
                 graph_calls: graph_calls.clone(),
                 graph_revision: graph_revision.clone(),
             },

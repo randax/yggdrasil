@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use yg_oid::ObjectId;
+use yg_revision::Revision;
 
 use crate::fts::FTS_SEGMENT_FILE;
 use crate::graph::SYNTACTIC_PASS;
@@ -44,7 +46,7 @@ pub const SCHEMA_VERSION: u32 = 7;
 pub struct Manifest {
     pub schema_version: u32,
     /// The commit this Shard indexes.
-    pub commit: String,
+    pub commit: ObjectId,
     /// Indexing pass that produced it: `syntactic` (M0) or `precise` (M1).
     pub pass: String,
     pub counts: Counts,
@@ -67,8 +69,8 @@ pub struct Segment {
 /// The revision id the syntactic pass publishes for a commit.
 /// Deterministic on purpose: re-indexing the same commit derives the same
 /// revision, which is what makes re-indexing idempotent.
-pub fn syntactic_revision(commit: &str) -> String {
-    format!("{commit}{}", syntactic_revision_suffix())
+pub fn syntactic_revision(commit: &ObjectId) -> Revision {
+    Revision::for_commit(commit, SYNTACTIC_PASS, SCHEMA_VERSION)
 }
 
 /// The pass+schema suffix every current syntactic revision id ends with
@@ -99,4 +101,10 @@ pub fn graph_segment_key(repo_id: i64, revision: &str) -> String {
 /// the packed tantivy index the lexical `search` Verb reads.
 pub fn fts_segment_key(repo_id: i64, revision: &str) -> String {
     format!("shards/{repo_id}/{revision}/{FTS_SEGMENT_FILE}")
+}
+
+/// Object key of a revision's private history facts. Unlike the segments,
+/// this object is not a manifest entry and is never opened by Shard readers.
+pub fn history_facts_key(repo_id: i64, revision: &Revision) -> String {
+    format!("shards/{repo_id}/{revision}/history.json.zst")
 }

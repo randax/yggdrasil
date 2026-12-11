@@ -11,15 +11,21 @@ mod digest;
 mod fts;
 mod graph;
 pub mod graph_schema;
+mod history_facts;
+mod history_storage;
 mod manifest;
 pub mod metrics;
 mod publish;
 mod read;
+mod repo_path;
 mod write;
 
 pub use artifact::PinnedArtifact;
 pub use cache::{CacheCapacity, CacheLease, LeasedPath};
+pub use history_facts::{CommitFact, HistoryFacts};
+pub use history_storage::{HistoryFactsId, read_history_facts};
 pub use metrics::Metrics;
+pub use repo_path::{InvalidRepoPath, RepoPath};
 
 pub use fts::{
     FTS_SEGMENT_FILE, FtsIndex, LocalHit, LocalSymbol, LocalSymbolId, LocalSymbolPath,
@@ -32,7 +38,8 @@ pub use graph::{
 };
 pub use manifest::{
     Counts, GRAPH_SEGMENT_FILE, Manifest, SCHEMA_VERSION, Segment, fts_segment_key,
-    graph_segment_key, manifest_key, syntactic_revision, syntactic_revision_suffix,
+    graph_segment_key, history_facts_key, manifest_key, syntactic_revision,
+    syntactic_revision_suffix,
 };
 pub use publish::{
     ObjectStoreConfig, PublishedShard, delete_shard, probe_object_store, publish_shard,

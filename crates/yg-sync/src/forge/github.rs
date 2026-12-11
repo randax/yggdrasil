@@ -5,11 +5,12 @@ use std::time::{Duration, SystemTime};
 
 use anyhow::Context;
 use serde::Deserialize;
+use yg_oid::{InvalidObjectId, ObjectId};
 
 use super::{
-    BoxFuture, CommitSha, ConditionalRequestAccounting, Forge, ForgeRateLimit,
-    ForgeRateObservation, ForgeRequestBudget, ListedRepo, OrgDiscovery, RepoPollOutcome,
-    RepoPoller, RepoSlug, acquire_forge_request,
+    BoxFuture, ConditionalRequestAccounting, Forge, ForgeRateLimit, ForgeRateObservation,
+    ForgeRequestBudget, ListedRepo, OrgDiscovery, RepoPollOutcome, RepoPoller, RepoSlug,
+    acquire_forge_request,
 };
 use crate::rate::RATE_LIMIT_COOLDOWN;
 
@@ -145,7 +146,7 @@ pub enum GitHubPollError {
     #[error("GitHub poll returned invalid {name} header")]
     InvalidHeader { name: &'static str },
     #[error(transparent)]
-    InvalidCommit(#[from] super::InvalidCommitSha),
+    InvalidCommit(#[from] InvalidObjectId),
 }
 
 impl RepoPoller for GitHubForge {
@@ -280,13 +281,19 @@ async fn parse_poll_response(
     if status.is_success() {
         let commit: GitHubCommit = response.json().await.map_err(GitHubPollError::Request)?;
         return Ok(RepoPollOutcome::Head {
-            head: CommitSha::parse(commit.sha)?,
+            head: head_commit(&commit.sha).map_err(GitHubPollError::from)?,
             validators: response_validators,
             rate,
         });
     }
 
     Err(GitHubPollError::HttpStatus(status).into())
+}
+
+/// The API's `sha` is hex of either case; an object id is lowercase, so
+/// the case is normalised here, at the one place the response is parsed.
+fn head_commit(sha: &str) -> Result<ObjectId, InvalidObjectId> {
+    ObjectId::try_from(sha.to_ascii_lowercase())
 }
 
 fn rate_limit_retry_after(retry_after: Option<RetryAfter>, rate: ForgeRateObservation) -> Duration {
@@ -827,6 +834,19 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("authorization: bearer secret")
         );
+    }
+
+    #[test]
+    fn head_commit_normalises_hex_case_and_rejects_anything_else() {
+        let lower = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(head_commit(lower).unwrap().as_str(), lower);
+        assert_eq!(
+            head_commit(&lower.to_ascii_uppercase()).unwrap().as_str(),
+            lower
+        );
+        for invalid in ["", "main", "0123456789abcdef", "--upload-pack=x"] {
+            assert!(head_commit(invalid).is_err(), "{invalid:?}");
+        }
     }
 
     #[tokio::test]

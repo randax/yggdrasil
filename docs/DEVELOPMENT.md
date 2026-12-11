@@ -6,6 +6,8 @@ upgrades, see [Deployment](DEPLOYMENT.md).
 ## Prerequisites
 
 - Rust (stable — `rust-toolchain.toml` pins the channel and pulls in rustfmt + clippy)
+- Git 2.45 or newer (workers disable implicit promisor fetches, and refuse
+  to start with an older git)
 - Docker with the compose plugin
 
 ## Dev services
@@ -72,7 +74,7 @@ never connects — cannot report it:
 | `YG_S3_PREFIX` | *(empty)* | Key prefix all objects land under; empty means the bucket root |
 | `YG_SHARD_CACHE` | `./data/shard-cache` | Server-local tier of Shard segments |
 | `YG_SHARD_CACHE_MAX_BYTES` | `10737418240` (10 GiB) | Maximum disk space retained by the server-local Shard cache; positive bytes |
-| `YG_GIT_CACHE` | `./data/git` | Worker-local cache of bare clones |
+| `YG_GIT_CACHE` | `./data/git` | Worker-local cache of bare partial clones (full clones when filtering is unsupported) |
 | `YG_GITHUB_TOKEN` | — (optional) | Forge token for `github.com` Sync |
 | `YG_POLL_INTERVAL` | `300` | Seconds between a repo's default-branch head checks (per-repo override: `repo add --poll-interval`) |
 | `YG_DISCOVERY_INTERVAL` | `3600` | Seconds between connected-forge org discovery reconciliations |
@@ -167,6 +169,89 @@ is protected by the deployment network boundary. Metrics are process-local:
 deployment the API endpoint cannot aggregate the separate worker process.
 Configure `YG_WORKER_METRICS_ADDR` on each split worker and scrape that endpoint
 to collect its job and forge observations.
+
+`yggdrasil_job_duration_seconds_{bucket,sum,count}` measures the full claimed
+job attempt by `kind`. The histogram
+`yggdrasil_job_stage_duration_seconds_{bucket,sum,count}` breaks that time down
+by `kind` and `stage`, including failed and discarded attempts:
+
+| Kind | Stages |
+| --- | --- |
+| `fetch` | `clone`, `fetch`, `other` |
+| `index` | `clone`, `fetch`, `archive`, `history`, `parse`, `resolve`, `segment_build`, `upload`, `publish`, `other` |
+
+All valid stage series are registered at startup. Clone and fetch are separate
+operations. Workers retain bare mirrors and fetch incrementally; new mirrors
+request blobless partial clones (servers without filter support send a full
+clone). Index jobs use clone/fetch to repair missing, stale or damaged mirrors,
+and record the single batch fetching missing current-tree blobs under fetch.
+A server that filters packs but refuses requests for individual blobs
+(protocol v0/v1 without `uploadpack.allowAnySHA1InWant`) cannot serve that
+batch: the index job then refetches the branches with all of their blobs,
+also under fetch, and the mirror stays a full one from then on. Only git's
+own refusal (`does not allow request for unadvertised object`) triggers
+that refetch; any other failed blob fetch (an unreachable remote, a rate
+limit, a stalled transfer, an object the server no longer has) fails the
+job with its own error
+and leaves the mirror blobless.
+A mirror is re-cloned only when it is damaged, and only once its remote
+answers:
+
+- its skeleton (`HEAD`, `objects/`, `refs/`) is missing or unreadable;
+- a local git read during indexing (tree inspection, `git archive`,
+  `git log`) exited with an error code of its own, which marks the mirror
+  for the next sync to rebuild. A git that was killed, timed out or could
+  not start, a failure that belongs to `tar`, and a failed blob fetch never
+  mark it;
+- a fetch failed and `git fsck --connectivity-only` then exited with fsck's
+  error bits. A check without a verdict (a timeout, a signal, git's own
+  exit 128) is not damage.
+
+A fetch that fails against a healthy mirror (a stalled transfer, a dangling
+remote HEAD) fails the job with the fetch's own error and keeps the mirror.
+All git work on a mirror happens under its mirror lock, so before fetching
+an existing mirror the worker removes the lock files a killed git left
+inside it (`HEAD.lock`, `config.lock`, `packed-refs.lock`, `shallow.lock`
+and `*.lock` under `refs/`), which would otherwise fail every later fetch.
+No git command a worker runs fetches lazily, so reading history or archiving
+a tree never makes a network request for git objects.
+`upload` measures Shard publication to object storage; `publish` measures
+control-plane settlement. `other` accounts for everything not explicitly timed,
+including mirror-lock waits. Summing stage `_sum` values for a kind gives its
+job-duration `_sum` (for completed attempts, apart from scrape interleaving).
+A job observes each stage at most once: time spent in a stage it enters more
+than once (an index job's mirror fetch and its blob fetch are both `fetch`)
+is summed into one observation, so a stage's `_count` is the number of jobs
+that entered it. Stage counts only advance for stages actually attempted (or
+`other` for each reported job), so a skipped stage remains at zero until it
+runs.
+
+The index worker exposes two history counters:
+
+- `yggdrasil_index_history_walks_total{mode="full"|"incremental"}`
+  counts completed history extraction by strategy. Both series start at zero.
+  A previously published immutable revision bypasses the history stage
+  entirely; this publication fast path does not increment either counter.
+- `yggdrasil_index_history_commits_walked_total` counts commits freshly walked
+  by git log, not those loaded from stored facts. Incremental walks add only
+  newly reachable commits.
+
+These process-local counters and the history stage timing distinguish
+incremental history from a full walk (for example, on the first index or
+after a history rewrite).
+
+`yggdrasil_index_file_extractions_total{source="parsed"|"cached"}` counts
+syntactic file extractions by source. Both series start at zero. It counts
+the files of completed passes only: when its syntactic pass completes, the job
+adds one count per parsed or cache-served source file, even if it later fails
+to publish, while a pass that fails or is cancelled part-way adds nothing.
+Unchanged files and identical content moved to a different path can reuse the
+worker-local extraction cache. An extraction whose cache entry would exceed
+4 MiB is not stored, so such a file counts as `parsed` in every pass.
+The `parse` stage includes the cache lookups and materialisation; resolution
+still runs over the complete current tree. A publication fast path that skips the
+syntactic pass does not increment this counter.
+
 Shard-cache corruption remains `yggdrasil_shard_cache_evictions_total`; LRU
 capacity removals use the distinct
 `yggdrasil_shard_cache_capacity_evictions_total` counter so dashboards do not

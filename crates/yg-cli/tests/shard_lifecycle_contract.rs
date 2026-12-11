@@ -36,7 +36,7 @@ impl PostgresHarness {
         }
     }
 
-    async fn sync_to(&self, commit: &str) {
+    async fn sync_to(&self, commit: &yg_oid::ObjectId) {
         register_repo(&self.control).await;
         let fetch = self
             .control
@@ -79,7 +79,7 @@ impl Harness for PostgresHarness {
         self.repo_id
     }
 
-    async fn claim_index(&self, commit: &str) -> LeasedIndex {
+    async fn claim_index(&self, commit: &yg_oid::ObjectId) -> LeasedIndex {
         self.sync_to(commit).await;
         self.control
             .claim_due_index(LEASE)
@@ -88,7 +88,7 @@ impl Harness for PostgresHarness {
             .expect("a synced commit queues an index job")
     }
 
-    async fn claim_index_then_lose_lease(&self, commit: &str) -> LeasedIndex {
+    async fn claim_index_then_lose_lease(&self, commit: &yg_oid::ObjectId) -> LeasedIndex {
         self.sync_to(commit).await;
         let lapsing = self
             .control
@@ -115,10 +115,12 @@ impl Harness for PostgresHarness {
         self.control.claim_due_index(LEASE).await.unwrap()
     }
 
-    async fn current_revision(&self) -> Option<String> {
-        self.control.admin_status().await.unwrap()[0]
-            .shard_revision
-            .clone()
+    async fn current_revision(&self) -> Option<yg_revision::Revision> {
+        self.control
+            .current_shard(self.repo_id)
+            .await
+            .unwrap()
+            .map(|shard| shard.revision)
     }
 
     async fn reclaimable(&self) -> Vec<SupersededShard> {

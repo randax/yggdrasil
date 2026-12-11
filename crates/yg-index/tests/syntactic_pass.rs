@@ -439,7 +439,7 @@ async fn repeated_python_import_indexes_as_one_edge() {
     let published = write_shard(
         &InMemory::new(),
         1,
-        "repeated-python-import",
+        &yg_oid::ObjectId::try_from("a".repeat(40)).unwrap(),
         graph,
         search_docs,
     )

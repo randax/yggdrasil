@@ -1,6 +1,9 @@
 //! Shard records, publication guards, and reclamation.
 
+use anyhow::Context;
 use sqlx::pool::PoolConnection;
+use yg_oid::ObjectId;
+use yg_revision::Revision;
 
 use crate::ControlPlane;
 use crate::jobs::{JobKind, enqueue_job_unless_in_flight};
@@ -92,13 +95,20 @@ impl ShardState {
 /// A published Shard as the control plane records it: the row inserted
 /// into `shards` when an index job completes.
 pub struct ShardRecord<'a> {
-    pub revision: &'a str,
+    pub revision: &'a Revision,
     pub manifest_key: &'a str,
-    pub commit_sha: &'a str,
+    pub commit_sha: &'a ObjectId,
     /// `syntactic` | `precise` (ADR 0002).
     pub provenance_level: &'a str,
     pub node_count: i64,
     pub edge_count: i64,
+}
+
+/// Current revision and commit from a single pointer lookup.
+#[derive(Debug)]
+pub struct CurrentShard {
+    pub revision: Revision,
+    pub commit: ObjectId,
 }
 
 /// A superseded Shard the GC sweep may reclaim: no repo points at it and
@@ -114,6 +124,26 @@ pub struct SupersededShard {
 }
 
 impl ControlPlane {
+    /// The revision currently served for this repo, not its desired sync head.
+    pub async fn current_shard(&self, repo_id: i64) -> anyhow::Result<Option<CurrentShard>> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT s.revision, s.commit_sha FROM repos r
+             JOIN shards s ON s.id = r.current_shard_id AND s.repo_id = r.id
+             WHERE r.id = $1 AND s.state = 'published'",
+        )
+        .bind(repo_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|(revision, commit)| {
+            let revision = Revision::try_from(revision)
+                .context("the current Shard's recorded revision is not a Shard revision id")?;
+            let commit = ObjectId::try_from(commit)
+                .context("the current Shard's recorded commit is not a git object id")?;
+            Ok(CurrentShard { revision, commit })
+        })
+        .transpose()
+    }
+
     /// Serialize the object publication critical section and reclamation for
     /// one deterministic revision across every worker process. Publishers do
     /// fetch, checkout, and parsing before taking this lock, then hold it while

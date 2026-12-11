@@ -10,11 +10,14 @@ use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload}
 use crate::digest::{digest_off_thread, sha256_hex};
 use crate::fts::{FTS_SEGMENT_FILE, SearchDoc};
 use crate::graph::{Graph, SYNTACTIC_PASS};
+use crate::history_storage::{HistoryFactsId, write_history_facts};
 use crate::manifest::{
     Counts, GRAPH_SEGMENT_FILE, Manifest, SCHEMA_VERSION, Segment, fts_segment_key,
     graph_segment_key, manifest_key, syntactic_revision,
 };
 use crate::write::{PreparedShard, prepare_shard, read_graph_counts};
+use yg_oid::ObjectId;
+use yg_revision::Revision;
 
 /// A Shard that made it to object storage, ready to be recorded in the
 /// control plane. Commit and pass aren't carried: both entry points
@@ -22,7 +25,7 @@ use crate::write::{PreparedShard, prepare_shard, read_graph_counts};
 /// about and [`SYNTACTIC_PASS`], so the caller already holds them.
 #[derive(Debug, Clone)]
 pub struct PublishedShard {
-    pub revision: String,
+    pub revision: Revision,
     pub manifest_key: String,
     pub node_count: i64,
     pub edge_count: i64,
@@ -150,10 +153,10 @@ pub async fn probe_object_store(store: &dyn ObjectStore) -> anyhow::Result<()> {
 pub async fn published_shard(
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
 ) -> anyhow::Result<Option<PublishedShard>> {
     let revision = syntactic_revision(commit);
-    let manifest_key = manifest_key(repo_id, &revision);
+    let manifest_key = manifest_key(repo_id, revision.as_str());
     let bytes = match store.get(&manifest_key.as_str().into()).await {
         Ok(get) => get
             .bytes()
@@ -168,7 +171,7 @@ pub async fn published_shard(
     // manifest that disagrees — bucket aliasing across deployments, a
     // manual repair gone wrong — must not have its contents recorded as
     // this revision's.
-    if manifest.commit != commit
+    if &manifest.commit != commit
         || manifest.pass != SYNTACTIC_PASS
         || manifest.schema_version != SCHEMA_VERSION
     {
@@ -213,28 +216,29 @@ pub async fn published_shard(
 }
 
 /// Publish prepared segments for `commit` of repo `repo_id`: the graph
-/// segment, the full-text segment, then the manifest. The manifest goes last —
-/// its presence marks a complete Shard, so a write that dies half-way leaves
-/// garbage, never a torn artifact. Published Shards are immutable: every put
+/// segment, the full-text segment, optional history facts, then the manifest.
+/// The manifest goes last — its presence marks a complete Shard, so a write
+/// that dies half-way leaves garbage, never a torn artifact. Published Shards are immutable: every put
 /// is create-only (If-None-Match), so even a stale lease holder racing a fresh
 /// one can never overwrite published objects, and an already-published
 /// revision is returned as-is.
 pub async fn publish_shard(
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
     prepared: PreparedShard,
 ) -> anyhow::Result<PublishedShard> {
     let revision = syntactic_revision(commit);
-    let manifest_key = manifest_key(repo_id, &revision);
-    let graph_key = object_store::path::Path::from(graph_segment_key(repo_id, &revision));
-    let fts_key = object_store::path::Path::from(fts_segment_key(repo_id, &revision));
+    let manifest_key = manifest_key(repo_id, revision.as_str());
+    let graph_key = object_store::path::Path::from(graph_segment_key(repo_id, revision.as_str()));
+    let fts_key = object_store::path::Path::from(fts_segment_key(repo_id, revision.as_str()));
     let PreparedShard {
         graph_bytes,
         graph_segment: local_segment,
         fts_bytes,
         fts_segment: local_fts_segment,
         counts: local_counts,
+        history_facts,
     } = prepared;
     let create_only = PutOptions {
         mode: PutMode::Create,
@@ -310,9 +314,18 @@ pub async fn publish_shard(
         Err(e) => return Err(e).context("uploading the full-text segment"),
     };
 
+    if let Some(facts) = history_facts {
+        let id = HistoryFactsId {
+            repo_id,
+            revision: revision.clone(),
+            head: commit.clone(),
+        };
+        write_history_facts(store, id, facts).await?;
+    }
+
     let manifest = Manifest {
         schema_version: SCHEMA_VERSION,
-        commit: commit.to_string(),
+        commit: commit.clone(),
         pass: SYNTACTIC_PASS.to_string(),
         counts,
         segments: BTreeMap::from([
@@ -353,7 +366,7 @@ pub async fn publish_shard(
 pub async fn write_shard(
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
     graph: Graph,
     search_docs: Vec<SearchDoc>,
 ) -> anyhow::Result<PublishedShard> {

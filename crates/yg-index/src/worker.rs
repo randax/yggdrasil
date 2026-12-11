@@ -5,14 +5,20 @@ use std::time::Duration;
 
 use anyhow::Context;
 use object_store::ObjectStore;
-use yg_control::ControlPlane;
+use yg_control::{ControlPlane, JobStage, StageRecorder, time_stage};
+use yg_sync::{CloneUrl, MirrorSource};
 
-use crate::commit::CommitSha;
-use crate::history::{extract_history_for_commit, merge_history};
-use crate::pass::syntactic_pass;
+use crate::Metrics;
+use crate::checkout::extract_tree;
+use crate::extraction_cache::DirectoryCache;
+use crate::history::merge_history;
+use crate::history_build::{HistoryBuild, HistorySource, build_history};
+use crate::mirror_read::checked_local_read;
+use crate::pass::{self, PassOutput};
 use crate::shard_lifecycle::{
     Publication, PublicationSettlement, publish_revision, settle_publication,
 };
+use yg_oid::ObjectId;
 
 /// How long a worker may hold an index job before a crashed run becomes
 /// claimable again. Budgeted for the worst case the path actually does:
@@ -29,6 +35,7 @@ pub struct IndexWorker {
     control: ControlPlane,
     store: Arc<dyn ObjectStore>,
     git_cache: PathBuf,
+    metrics: Metrics,
 }
 
 impl IndexWorker {
@@ -37,10 +44,20 @@ impl IndexWorker {
         store: Arc<dyn ObjectStore>,
         git_cache: impl Into<PathBuf>,
     ) -> Self {
+        Self::with_metrics(control, store, git_cache, Metrics::unregistered())
+    }
+
+    pub fn with_metrics(
+        control: ControlPlane,
+        store: Arc<dyn ObjectStore>,
+        git_cache: impl Into<PathBuf>,
+        metrics: Metrics,
+    ) -> Self {
         Self {
             control,
             store,
             git_cache: git_cache.into(),
+            metrics,
         }
     }
 
@@ -131,14 +148,15 @@ impl IndexWorker {
     async fn index(
         &self,
         job: &yg_control::LeasedIndex,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<Publication<yg_control::ShardOperationGuard>> {
-        let commit = commit_for_job(&job.commit)?;
         publish_revision(
             &self.control,
             self.store.as_ref(),
             job.repo_id,
-            commit.as_str(),
-            || self.prepare(job, &commit),
+            &job.commit,
+            || self.prepare(job, recorder),
+            recorder,
         )
         .await
     }
@@ -146,39 +164,100 @@ impl IndexWorker {
     async fn prepare(
         &self,
         job: &yg_control::LeasedIndex,
-        commit: &CommitSha,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<yg_shard::PreparedShard> {
         let checkout = tempfile::tempdir().context("creating a scratch checkout dir")?;
-        // Materialize the checkout and walk the git history while the
-        // mirror is locked: both read mirror objects, so a concurrent
-        // fetch reshaping the mirror — the availability check self-healing,
-        // a `--prune` GC'ing objects — could yank the commit (or its
-        // ancestors) out from under `git archive` or `git log`. The lock is
-        // released before the parse: it reads only the private checkout,
-        // and holding the repo's lock through minutes of parsing would
-        // starve its fetches.
-        let history = {
-            let _serialize_same_mirror =
-                yg_sync::lock_mirror(&self.git_cache, job.repo_id, INDEX_LEASE).await?;
-            let mirror = self.ensure_mirror_has(job, commit).await?;
-            // The async archive pipeline is timeout- and kill-guarded, and
-            // remains under the mirror lock until both children settle.
-            extract_tree(&mirror, commit, checkout.path()).await?;
-            // The history walk runs its own (timeout- and kill-guarded) git
-            // log, still under the mirror lock so a concurrent prune can't
-            // GC objects mid-walk.
-            extract_history_for_commit(&mirror, commit).await?
-        };
-        let (mut graph, search_docs) = {
-            let dest = checkout.path().to_path_buf();
-            tokio::task::spawn_blocking(move || syntactic_pass(&dest))
-                .await
-                .context("syntactic pass task panicked")??
-        };
+        let history = self.materialise(job, checkout.path(), recorder).await?;
+        let PassOutput {
+            mut graph,
+            search_docs,
+            extractions,
+        } = self.syntactic_pass(job.repo_id, checkout, recorder).await?;
+        self.metrics.record_extractions(extractions);
         // Fold history in once the syntactic File nodes exist — they are
         // the ground truth for which TOUCHES edges may keep their target.
-        merge_history(&mut graph, history);
-        yg_shard::prepare_shard(graph, search_docs).await
+        merge_history(&mut graph, history.graph);
+        time_stage(
+            recorder,
+            JobStage::SegmentBuild,
+            yg_shard::prepare_shard(graph, search_docs),
+        )
+        .await
+        .map(|prepared| prepared.with_history_facts(history.reusable_facts))
+    }
+
+    /// Everything that reads the mirror: bring the commit and its blobs
+    /// in, materialize the checkout, and build the history. All of it
+    /// runs under the mirror lock — a concurrent fetch reshaping the
+    /// mirror (the availability check self-healing, a `--prune` GC'ing
+    /// objects) could yank the commit or its ancestors out from under
+    /// `git archive` or `git log`. The lock is released before the
+    /// parse, which reads only the private checkout: holding the repo's
+    /// lock through minutes of parsing would starve its fetches.
+    async fn materialise(
+        &self,
+        job: &yg_control::LeasedIndex,
+        checkout: &Path,
+        recorder: &dyn StageRecorder,
+    ) -> anyhow::Result<HistoryBuild> {
+        let commit = &job.commit;
+        let _serialize_same_mirror =
+            yg_sync::lock_mirror(&self.git_cache, job.repo_id, INDEX_LEASE).await?;
+        let clone_url = CloneUrl::join(job.base_url.as_str(), &job.slug);
+        let forge = yg_sync::forge::builtin().for_kind(&job.forge_kind);
+        let auth = yg_sync::forge_token(job.token_env.as_deref(), &clone_url)
+            .map(|token| forge.git_auth(token));
+        let source = MirrorSource {
+            clone_url: &clone_url,
+            auth: auth.as_ref(),
+            depth: job.fetch_depth,
+        };
+        let mirror = self.ensure_mirror_has(job, &source, recorder).await?;
+        let hydration = yg_sync::hydrate_tree_blobs(&mirror, commit, &source, recorder);
+        checked_local_read(&mirror, hydration).await?;
+        // The async archive pipeline is timeout- and kill-guarded, and
+        // remains under the mirror lock until both children settle.
+        let archive = time_stage(
+            recorder,
+            JobStage::Archive,
+            extract_tree(&mirror, commit, checkout),
+        );
+        checked_local_read(&mirror, archive).await?;
+        // The history walk runs its own (timeout- and kill-guarded) git log.
+        let history = HistorySource {
+            control: &self.control,
+            store: self.store.as_ref(),
+            metrics: &self.metrics,
+            job,
+            mirror: &mirror,
+        };
+        let history = time_stage(recorder, JobStage::History, build_history(&history, commit));
+        checked_local_read(&mirror, history).await
+    }
+
+    /// Run both phases of the syntactic pass off the async executor, each
+    /// timed as its own stage — the stage timers also cover a failed or
+    /// cancelled phase.
+    async fn syntactic_pass(
+        &self,
+        repo_id: i64,
+        checkout: tempfile::TempDir,
+        recorder: &dyn StageRecorder,
+    ) -> anyhow::Result<PassOutput> {
+        let git_cache = self.git_cache.clone();
+        // The blocking task owns the checkout: dropping this future
+        // detaches the task, and the files it is reading must outlive it.
+        let parse = tokio::task::spawn_blocking(move || {
+            let mut cache = DirectoryCache::for_repo(&git_cache, repo_id);
+            pass::parse(checkout.path(), &mut cache)
+        });
+        let parsed = time_stage(recorder, JobStage::Parse, parse)
+            .await
+            .context("syntactic parse task panicked")??;
+        let resolve = tokio::task::spawn_blocking(move || pass::resolve(parsed));
+        time_stage(recorder, JobStage::Resolve, resolve)
+            .await
+            .context("syntactic resolve task panicked")
     }
 
     /// The local mirror, guaranteed to contain the job's commit. The
@@ -188,19 +267,23 @@ impl IndexWorker {
     async fn ensure_mirror_has(
         &self,
         job: &yg_control::LeasedIndex,
-        commit: &CommitSha,
+        source: &MirrorSource<'_>,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<PathBuf> {
+        let commit = &job.commit;
         let mirror = yg_sync::mirror_path(&self.git_cache, job.repo_id);
-        if commit_available(&mirror, commit).await {
+        // A different worker may still hold a shallow mirror from an
+        // earlier depth override even though this job wants full history.
+        let needs_deepening = job.fetch_depth.is_none() && mirror.join("shallow").exists();
+        if !yg_sync::mirror_needs_rebuild(&mirror)
+            && !needs_deepening
+            && commit_available(&mirror, commit).await
+        {
             return Ok(mirror);
         }
-        let clone_url = yg_sync::join_clone_url(job.base_url.as_str(), &job.slug);
-        tracing::info!(slug = %job.slug, "local mirror lacks the commit; fetching");
-        let forge = yg_sync::forge::builtin().for_kind(&job.forge_kind);
-        let auth = yg_sync::forge_token(job.token_env.as_deref(), &clone_url)
-            .map(|token| forge.git_auth(token));
+        tracing::info!(slug = %job.slug, "local mirror lacks the commit, needs deepening or rebuilding; fetching");
         yg_sync::GitFetcher::new(&self.git_cache)
-            .sync(job.repo_id, &clone_url, auth.as_ref(), job.fetch_depth)
+            .sync(job.repo_id, source, recorder)
             .await
             .context("fetching the mirror for indexing")?;
         // A fetch brings the remote's *current* state, which is not
@@ -209,11 +292,11 @@ impl IndexWorker {
         // so instead of letting git archive fail cryptically downstream.
         if !commit_available(&mirror, commit).await {
             anyhow::bail!(
-                "commit {} is still missing after fetching {clone_url} — \
+                "commit {commit} is still missing after fetching {} — \
                  a shallow fetch depth that no longer reaches it, or \
                  rewritten history; re-adding the repo queues a fresh \
                  fetch whose newer commit supersedes this job",
-                commit
+                source.clone_url
             );
         }
         Ok(mirror)
@@ -223,18 +306,24 @@ impl IndexWorker {
 impl yg_sync::LeasedWork<yg_control::LeasedIndex> for IndexWorker {
     type Output = Publication<yg_control::ShardOperationGuard>;
 
-    async fn run(&self, job: &yg_control::LeasedIndex) -> anyhow::Result<Self::Output> {
-        self.index(job).await
+    async fn run(
+        &self,
+        job: &yg_control::LeasedIndex,
+        recorder: &dyn StageRecorder,
+    ) -> anyhow::Result<Self::Output> {
+        self.index(job, recorder).await
     }
 
     async fn settle(
         &self,
         job: &yg_control::LeasedIndex,
         publication: Self::Output,
+        recorder: &dyn StageRecorder,
     ) -> anyhow::Result<yg_control::JobOutcome> {
         let slug = &job.slug;
         Ok(
-            match settle_publication(&self.control, job, &job.commit, publication).await? {
+            match settle_publication(&self.control, job, &job.commit, publication, recorder).await?
+            {
                 PublicationSettlement::Applied { shard } => {
                     tracing::info!(%slug, revision = %shard.revision, "indexed");
                     yg_control::JobOutcome::Success
@@ -256,24 +345,13 @@ impl yg_sync::LeasedWork<yg_control::LeasedIndex> for IndexWorker {
     }
 }
 
-/// Parse the untyped control-plane payload before the worker performs storage,
-/// filesystem, network, or subprocess work. Every git helper below requires
-/// the resulting type, so an invalid queue value cannot reach `git`.
-fn commit_for_job(commit: &str) -> anyhow::Result<CommitSha> {
-    Ok(CommitSha::try_from(commit)?)
-}
-
 /// Whether `commit` is present in the (possibly absent) bare mirror.
 /// `--git-dir`, not `-C`: discovery would climb out of a missing
 /// mirror into whatever repository encloses the cache dir and answer
 /// for the wrong repo.
-async fn commit_available(mirror: &Path, commit: &CommitSha) -> bool {
-    let mut cmd = tokio::process::Command::new("git");
-    cmd.arg("--git-dir")
-        .arg(mirror)
-        .args(["cat-file", "-e", &format!("{commit}^{{commit}}")])
-        .env("LC_ALL", "C");
-    cmd.kill_on_drop(true);
+async fn commit_available(mirror: &Path, commit: &ObjectId) -> bool {
+    let mut cmd = yg_sync::local_git_command(mirror);
+    cmd.args(["cat-file", "-e", &format!("{commit}^{{commit}}")]);
     commit_probe_succeeds_before(mirror, COMMIT_PROBE_TIMEOUT, cmd.status()).await
 }
 
@@ -300,111 +378,6 @@ async fn commit_probe_succeeds_before(
     }
 }
 
-/// Maximum time for materializing a checkout. Both `git archive` and `tar`
-/// run under this one deadline so neither can retain the mirror lock forever.
-const TREE_EXTRACTION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-
-/// Materialize `commit`'s tree from a bare mirror into `dest`, without
-/// touching the mirror: `git archive` piped through `tar`.
-async fn extract_tree(mirror: &Path, commit: &CommitSha, dest: &Path) -> anyhow::Result<()> {
-    tokio::time::timeout(
-        TREE_EXTRACTION_TIMEOUT,
-        extract_tree_pipeline(mirror, commit, dest),
-    )
-    .await
-    .map_err(|_| {
-        anyhow::anyhow!(
-            "checkout extraction for {commit} still running after {} minutes; \
-             git archive and tar killed (hung mirror filesystem?)",
-            TREE_EXTRACTION_TIMEOUT.as_secs() / 60
-        )
-    })?
-}
-
-async fn extract_tree_pipeline(
-    mirror: &Path,
-    commit: &CommitSha,
-    dest: &Path,
-) -> anyhow::Result<()> {
-    use std::process::Stdio;
-    let mut archive_cmd = tokio::process::Command::new("git");
-    archive_cmd
-        // --git-dir, not -C: never let repo discovery climb out of the
-        // mirror path into an enclosing repository.
-        .arg("--git-dir")
-        .arg(mirror)
-        // The ^{tree} suffix matters: archiving a commit embeds a pax
-        // global header carrying the commit id, which some tar
-        // implementations (busybox) extract as a phantom file — the same
-        // revision would then index differently across worker images.
-        .args(["archive", &format!("{commit}^{{tree}}")])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .kill_on_drop(true);
-    let mut archive = archive_cmd
-        .spawn()
-        .context("running git archive (is git installed on this worker?)")?;
-    let mut archive_stdout = archive.stdout.take().expect("stdout was piped above");
-    let mut unpack_cmd = tokio::process::Command::new("tar");
-    unpack_cmd
-        // -f - pins the archive to stdin: without it, an inherited TAPE
-        // env var (or an odd compiled-in default) makes tar ignore the
-        // pipe entirely.
-        .args(["-x", "-f", "-"])
-        .arg("-C")
-        .arg(dest)
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut unpack = match unpack_cmd.spawn() {
-        Ok(unpack) => unpack,
-        Err(error) => {
-            let _ = archive.kill().await;
-            let _ = archive.wait().await;
-            return Err(error).context("running tar (is tar installed on this worker?)");
-        }
-    };
-    let mut unpack_stdin = unpack.stdin.take().expect("stdin was piped above");
-    // Drain both stderr pipes and copy the archive concurrently. The outer
-    // timeout owns this whole future, including both launches; cancellation
-    // drops the kill-on-drop children.
-    let (archive, unpack, _) = tokio::try_join!(
-        archive.wait_with_output(),
-        unpack.wait_with_output(),
-        async move {
-            // A tar failure closes the pipe and surfaces through tar's
-            // status/stderr below; do not replace that useful error with
-            // the copy's generic broken-pipe error.
-            let _ = tokio::io::copy(&mut archive_stdout, &mut unpack_stdin).await;
-            drop(unpack_stdin);
-            Ok::<(), std::io::Error>(())
-        }
-    )
-    .context("waiting for git archive and tar")?;
-    let archive_stderr = String::from_utf8_lossy(&archive.stderr);
-    // tar's verdict first: when tar dies (disk full, unwritable dest),
-    // git takes an EPIPE and "fails" with nothing on stderr — blaming
-    // git would hide the actual cause.
-    if !unpack.status.success() {
-        let tar_stderr = String::from_utf8_lossy(&unpack.stderr);
-        let git_said = if archive.status.success() || archive_stderr.trim().is_empty() {
-            String::new()
-        } else {
-            format!(" (git archive: {})", archive_stderr.trim())
-        };
-        anyhow::bail!(
-            "unpacking the checkout failed: {}{git_said}",
-            tar_stderr.trim()
-        );
-    }
-    if !archive.status.success() {
-        anyhow::bail!("git archive {commit} failed: {}", archive_stderr.trim());
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -421,12 +394,5 @@ mod tests {
         .await;
 
         assert!(!available);
-    }
-
-    #[test]
-    fn malformed_commit_is_rejected_at_worker_boundary_before_git_can_spawn() {
-        let error = commit_for_job("--exec=x").expect_err("option-like commit must be rejected");
-
-        assert_eq!(error.to_string(), "invalid commit sha \"--exec=x\"");
     }
 }

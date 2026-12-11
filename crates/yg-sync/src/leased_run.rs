@@ -4,13 +4,13 @@ use std::future::Future;
 use std::marker::PhantomData;
 use std::time::Duration;
 
-use yg_control::{ControlPlane, JobKind, JobOutcome, JobTimer, LeasedJob};
+use yg_control::{ControlPlane, JobKind, JobOutcome, JobTimer, LeasedJob, StageRecorder};
 
 use crate::lease::{LeaseShutdown, with_lease_heartbeat, with_lease_heartbeat_until_shutdown};
 use crate::shutdown::Shutdown;
 
 /// Observes one job attempt's outcome.
-pub trait OutcomeTimer {
+pub trait OutcomeTimer: StageRecorder {
     fn finish(self, outcome: JobOutcome);
 
     /// The claim was released untouched, so there is no attempt to report.
@@ -109,7 +109,11 @@ pub trait LeasedWork<J>: Sync {
     type Output: Send;
 
     /// Do the job. An `Err` is recorded against the job with backoff.
-    fn run(&self, job: &J) -> impl Future<Output = anyhow::Result<Self::Output>> + Send;
+    fn run(
+        &self,
+        job: &J,
+        recorder: &dyn StageRecorder,
+    ) -> impl Future<Output = anyhow::Result<Self::Output>> + Send;
 
     /// Apply finished work while the lease may still be held, and report
     /// the attempt's outcome. An `Err` means the control plane is unreachable.
@@ -117,6 +121,7 @@ pub trait LeasedWork<J>: Sync {
         &self,
         job: &J,
         output: Self::Output,
+        recorder: &dyn StageRecorder,
     ) -> impl Future<Output = anyhow::Result<JobOutcome>> + Send;
 }
 
@@ -150,7 +155,7 @@ where
     let renew = async || queue.renew(&job).await;
     let ran = if let Some(shutdown) = shutdown {
         let release = async || queue.release(&job).await;
-        let run = work.run(&job);
+        let run = work.run(&job, &timer);
         match with_lease_heartbeat_until_shutdown(queue.lease(), renew, release, shutdown, run)
             .await?
         {
@@ -161,10 +166,10 @@ where
             }
         }
     } else {
-        with_lease_heartbeat(queue.lease(), renew, work.run(&job)).await
+        with_lease_heartbeat(queue.lease(), renew, work.run(&job, &timer)).await
     };
     let outcome = match ran {
-        Ok(output) => work.settle(&job, output).await?,
+        Ok(output) => work.settle(&job, output, &timer).await?,
         Err(error) => record_failure(queue, &job, &error).await?,
     };
     timer.finish(outcome);
@@ -193,6 +198,8 @@ async fn record_failure<Q: JobQueue>(
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use yg_control::{JobStage, time_stage};
+
     use super::*;
     use crate::{ShutdownCause, shutdown_channel};
 
@@ -206,12 +213,19 @@ mod tests {
         failures: Vec<String>,
         outcome: Option<JobOutcome>,
         disarmed: bool,
+        stages: Vec<JobStage>,
     }
 
     /// Like the real timer, one dropped unsettled reports a failed attempt.
     struct FakeTimer {
         ledger: Arc<Mutex<Ledger>>,
         recorded: bool,
+    }
+
+    impl StageRecorder for FakeTimer {
+        fn observe_stage(&self, stage: JobStage, _: Duration) {
+            self.ledger.lock().unwrap().stages.push(stage);
+        }
     }
 
     impl OutcomeTimer for FakeTimer {
@@ -271,7 +285,7 @@ mod tests {
     impl JobQueue for FakeQueue {
         type Job = u32;
         type Timer = FakeTimer;
-        const KIND: JobKind = JobKind::Fetch;
+        const KIND: JobKind = JobKind::Index;
 
         fn lease(&self) -> Duration {
             LEASE
@@ -359,14 +373,20 @@ mod tests {
     impl LeasedWork<u32> for FakeWork {
         type Output = &'static str;
 
-        async fn run(&self, _: &u32) -> anyhow::Result<&'static str> {
+        async fn run(&self, _: &u32, recorder: &dyn StageRecorder) -> anyhow::Result<&'static str> {
             *self.ran.lock().unwrap() = true;
-            tokio::time::sleep(self.takes).await;
+            time_stage(recorder, JobStage::Clone, tokio::time::sleep(self.takes)).await;
             self.result.map_err(anyhow::Error::msg)
         }
 
-        async fn settle(&self, _: &u32, output: &'static str) -> anyhow::Result<JobOutcome> {
+        async fn settle(
+            &self,
+            _: &u32,
+            output: &'static str,
+            recorder: &dyn StageRecorder,
+        ) -> anyhow::Result<JobOutcome> {
             *self.settled_with.lock().unwrap() = Some(output.to_string());
+            recorder.observe_stage(JobStage::Publish, Duration::ZERO);
             match &self.settles_as {
                 Ok(outcome) => Ok(*outcome),
                 Err(error) => Err(anyhow::anyhow!("{error}")),
@@ -400,6 +420,7 @@ mod tests {
         assert_eq!(work.settled_with().as_deref(), Some("output"));
         assert_eq!(queue.ledger().outcome, Some(JobOutcome::Discarded));
         assert!(queue.ledger().failures.is_empty());
+        assert_eq!(queue.ledger().stages, [JobStage::Clone, JobStage::Publish]);
     }
 
     #[tokio::test]
@@ -413,6 +434,7 @@ mod tests {
         assert_eq!(queue.ledger().failures, ["clone exploded"]);
         assert_eq!(queue.ledger().outcome, Some(JobOutcome::Failure));
         assert_eq!(work.settled_with(), None);
+        assert_eq!(queue.ledger().stages, [JobStage::Clone]);
     }
 
     #[tokio::test]
@@ -455,6 +477,20 @@ mod tests {
         assert_eq!(queue.ledger().releases, 1);
         assert!(queue.ledger().disarmed, "no attempt happened to report");
         assert_eq!(queue.ledger().outcome, None);
+        assert!(queue.ledger().stages.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dropping_in_flight_work_reports_the_active_stage_and_failure() {
+        let queue = FakeQueue::with_job();
+        let work = FakeWork::taking(Duration::from_secs(20));
+        let result =
+            tokio::time::timeout(Duration::from_secs(1), run_leased_job(&queue, None, &work)).await;
+
+        assert!(result.is_err());
+        assert_eq!(queue.ledger().stages, [JobStage::Clone]);
+        assert_eq!(queue.ledger().outcome, Some(JobOutcome::Failure));
+        assert_eq!(work.settled_with(), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -477,6 +513,7 @@ mod tests {
         assert_eq!(queue.ledger().releases, 1);
         assert_eq!(queue.ledger().outcome, Some(JobOutcome::Discarded));
         assert_eq!(work.settled_with(), None);
+        assert_eq!(queue.ledger().stages, [JobStage::Clone]);
     }
 
     #[tokio::test(start_paused = true)]

@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use yg_control::{JobKind, JobStage};
 
 async fn scrape(base: &str, token: Option<&str>) -> reqwest::Response {
     let request = reqwest::Client::new().get(format!("{base}/metrics"));
@@ -218,6 +219,151 @@ async fn indexing_and_queries_move_prometheus_metrics() {
         &["artifact=\"graph\""],
     ));
     assert!(text.contains("yggdrasil_shard_cache_evictions_total"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn indexing_accounts_for_job_time_by_stage() {
+    let (fixture, repo_dir, fixture_url) = go_fixture_repo();
+    let db_name = create_test_db().await;
+    let (_server, base) = spawn_yg_serve(&db_name, |cmd| {
+        cmd.env("YG_BOOTSTRAP_TOKEN", TEST_TOKEN)
+            .env("YG_GIT_CACHE", fixture.path().join("git-cache"))
+            .env("YG_POLL_INTERVAL", "300");
+    });
+
+    let added = post_repo(&base, serde_json::json!({"url": fixture_url})).await;
+    assert!(added.status().is_success());
+    await_symbol(&base, "Hello", std::time::Duration::from_secs(30)).await;
+
+    // The graph can be visible just before job settlement records the timing.
+    let fetch_label = format!("kind=\"{}\"", JobKind::Fetch.as_str());
+    let clone_label = format!("stage=\"{}\"", JobStage::Clone.as_str());
+    let stage_count = "yggdrasil_job_stage_duration_seconds_count";
+    wait_for_sample_above(&base, stage_count, &[&fetch_label, &clone_label], 0.0).await;
+    let index_label = format!("kind=\"{}\"", JobKind::Index.as_str());
+    let text = wait_for_sample_above(
+        &base,
+        "yggdrasil_job_duration_seconds_count",
+        &[&index_label],
+        0.0,
+    )
+    .await;
+
+    let stage_sum = "yggdrasil_job_stage_duration_seconds_sum";
+    let fetch_stage = format!("stage=\"{}\"", JobStage::Fetch.as_str());
+    assert_eq!(
+        sample_value(&text, stage_count, &[&fetch_label, &clone_label]),
+        Some(1.0),
+        "the first fetch job clones the mirror exactly once"
+    );
+    assert_eq!(
+        sample_value(&text, stage_count, &[&fetch_label, &fetch_stage]),
+        Some(0.0),
+        "no incremental fetch before the second job"
+    );
+
+    let mut sum = 0.0;
+    for stage in [
+        JobStage::Clone,
+        JobStage::Fetch,
+        JobStage::Archive,
+        JobStage::History,
+        JobStage::Parse,
+        JobStage::Resolve,
+        JobStage::SegmentBuild,
+        JobStage::Upload,
+        JobStage::Publish,
+        JobStage::Other,
+    ] {
+        let stage_label = format!("stage=\"{}\"", stage.as_str());
+        let labels = [&*index_label, &*stage_label];
+        let count = sample_value(&text, stage_count, &labels)
+            .unwrap_or_else(|| panic!("missing index stage {stage:?}"));
+        // Both workers share the mirror under --role=all: indexing
+        // performs no clone, but its batch of current-tree blobs is
+        // network time in the index job's fetch stage.
+        match stage {
+            JobStage::Clone => assert_eq!(count, 0.0, "unexpected index clone"),
+            JobStage::Fetch => assert_eq!(count, 1.0, "one batch of current-tree blobs"),
+            _ => assert!(count >= 1.0, "unobserved index stage {stage:?}"),
+        }
+        sum += sample_value(&text, stage_sum, &labels).unwrap();
+    }
+    let total = sample_value(&text, "yggdrasil_job_duration_seconds_sum", &[&index_label]).unwrap();
+    assert!(
+        (sum - total).abs() < 1e-6,
+        "stage sum {sum} != job total {total}"
+    );
+
+    // The served binary must hand its index worker the registered
+    // collectors: an unregistered set would index identically and expose
+    // nothing here.
+    assert!(
+        sample_is_positive(
+            &text,
+            "yggdrasil_index_file_extractions_total",
+            &["source=\"parsed\""],
+        ),
+        "the first index job parses the fixture's source files"
+    );
+    assert_eq!(
+        sample_value(
+            &text,
+            "yggdrasil_index_history_walks_total",
+            &["mode=\"full\""],
+        ),
+        Some(1.0),
+        "the first index job walks the fixture's full history once"
+    );
+
+    // Committing directly to the served file:// fixture stands in for a
+    // push to a Forge. Re-adding queues the next fetch without waiting
+    // for the poll interval, while the same worker and cache stay live.
+    std::fs::write(
+        repo_dir.join("extra.go"),
+        "package main\n\nfunc IncrementallyFetched() {}\n",
+    )
+    .unwrap();
+    git(&repo_dir, &["add", "."]);
+    git(&repo_dir, &["commit", "-m", "second push"]);
+    let added = post_repo(&base, serde_json::json!({"url": fixture_url})).await;
+    assert!(added.status().is_success());
+    await_symbol(
+        &base,
+        "IncrementallyFetched",
+        std::time::Duration::from_secs(30),
+    )
+    .await;
+    let text = wait_for_sample_above(&base, stage_count, &[&fetch_label, &fetch_stage], 0.0).await;
+    assert_eq!(
+        sample_value(&text, stage_count, &[&fetch_label, &clone_label]),
+        Some(1.0),
+        "the second job must fetch rather than re-clone"
+    );
+
+    // A broken branch ref forces fetch to fail while the mirror still
+    // has a healthy-looking HEAD/objects/refs skeleton. The reachable
+    // remote makes a re-clone safe, and its time must count as a clone.
+    let mirror = only_mirror(&fixture.path().join("git-cache"));
+    let heads = mirror.join("refs/heads");
+    std::fs::create_dir_all(&heads).unwrap();
+    std::fs::write(heads.join("main"), "not an object id\n").unwrap();
+    std::fs::write(
+        repo_dir.join("extra.go"),
+        "package main\n\nfunc RebuiltMirror() {}\n",
+    )
+    .unwrap();
+    git(&repo_dir, &["add", "."]);
+    git(&repo_dir, &["commit", "-m", "third push"]);
+    let added = post_repo(&base, serde_json::json!({"url": fixture_url})).await;
+    assert!(added.status().is_success());
+    await_symbol(&base, "RebuiltMirror", std::time::Duration::from_secs(30)).await;
+    let text = wait_for_sample_above(&base, stage_count, &[&fetch_label, &clone_label], 1.0).await;
+    assert_eq!(
+        sample_value(&text, stage_count, &[&fetch_label, &clone_label]),
+        Some(2.0),
+        "rebuilding the damaged mirror must be recorded as a clone"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

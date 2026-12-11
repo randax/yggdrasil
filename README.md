@@ -20,7 +20,7 @@ roadmap from behavior that exists today.
   with the served Verb contract version;
 - ships a container image and a single-host Compose `deployment` profile; and
 - exposes Prometheus metrics for Verb latency and response size, job queue
-  depth, Forge poll lag, and Shard-cache activity.
+  depth, indexing job and per-stage durations, Forge poll lag, and Shard-cache activity.
 
 **M1–M5 — planned.** Compiler-precise indexing, login, Teams and Visibility,
 GitLab and Codeberg support, Memories, the web GUI, the remaining Verbs and

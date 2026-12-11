@@ -7,6 +7,8 @@ use object_store::ObjectStore;
 use object_store::memory::InMemory;
 use tokio::sync::{Mutex as FenceLock, OwnedMutexGuard};
 use yg_control::{ShardOperationFence, ShardRecord, ShardState, SupersededShard};
+use yg_oid::ObjectId;
+use yg_revision::Revision;
 
 use super::contract::Harness;
 use super::{RevisionControl, RevisionLocks};
@@ -22,15 +24,15 @@ impl ShardOperationFence for MemoryFence {
 }
 
 pub struct MemoryJob {
-    commit: String,
+    commit: ObjectId,
     token: u64,
 }
 
 #[derive(Clone)]
 struct Row {
     id: i64,
-    revision: String,
-    commit: String,
+    revision: Revision,
+    commit: ObjectId,
     state: ShardState,
 }
 
@@ -38,7 +40,7 @@ struct Row {
 struct State {
     rows: Vec<Row>,
     current: Option<i64>,
-    synced: Option<String>,
+    synced: Option<ObjectId>,
     token: u64,
     next_id: i64,
     deferred: bool,
@@ -46,7 +48,9 @@ struct State {
 
 impl State {
     fn row(&self, revision: &str) -> Option<&Row> {
-        self.rows.iter().find(|row| row.revision == revision)
+        self.rows
+            .iter()
+            .find(|row| row.revision.as_str() == revision)
     }
 
     fn holds_lease(&self, job: &MemoryJob) -> bool {
@@ -150,7 +154,7 @@ impl RevisionControl for MemoryControl {
     ) -> anyhow::Result<bool> {
         let mut state = self.state.lock().unwrap();
         let reclaiming = state
-            .row(shard.revision)
+            .row(shard.revision.as_str())
             .is_some_and(|row| row.state == ShardState::Reclaiming);
         if reclaiming {
             state.defer(job);
@@ -159,21 +163,21 @@ impl RevisionControl for MemoryControl {
         if !state.settle_lease(job) {
             return Ok(false);
         }
-        let shard_id = match state.row(shard.revision) {
+        let shard_id = match state.row(shard.revision.as_str()) {
             Some(row) => row.id,
             None => {
                 state.next_id += 1;
                 let id = state.next_id;
                 state.rows.push(Row {
                     id,
-                    revision: shard.revision.to_string(),
-                    commit: shard.commit_sha.to_string(),
+                    revision: shard.revision.clone(),
+                    commit: shard.commit_sha.clone(),
                     state: ShardState::Published,
                 });
                 id
             }
         };
-        let up_to_date = state.synced.as_deref() == Some(job.commit.as_str());
+        let up_to_date = state.synced.as_ref() == Some(&job.commit);
         let exactly_current = state.current.is_some_and(|current| {
             state
                 .rows
@@ -220,17 +224,17 @@ impl Harness for MemoryHarness {
         REPO
     }
 
-    async fn claim_index(&self, commit: &str) -> MemoryJob {
+    async fn claim_index(&self, commit: &ObjectId) -> MemoryJob {
         let mut state = self.control.state.lock().unwrap();
-        state.synced = Some(commit.to_string());
+        state.synced = Some(commit.clone());
         state.token += 1;
         MemoryJob {
-            commit: commit.to_string(),
+            commit: commit.clone(),
             token: state.token,
         }
     }
 
-    async fn claim_index_then_lose_lease(&self, commit: &str) -> MemoryJob {
+    async fn claim_index_then_lose_lease(&self, commit: &ObjectId) -> MemoryJob {
         let job = self.claim_index(commit).await;
         self.control.state.lock().unwrap().token += 1;
         job
@@ -248,7 +252,7 @@ impl Harness for MemoryHarness {
         })
     }
 
-    async fn current_revision(&self) -> Option<String> {
+    async fn current_revision(&self) -> Option<Revision> {
         let state = self.control.state.lock().unwrap();
         let current = state.current?;
         state
@@ -267,7 +271,7 @@ impl Harness for MemoryHarness {
             .map(|row| SupersededShard {
                 shard_id: row.id,
                 repo_id: REPO,
-                revision: row.revision.clone(),
+                revision: row.revision.to_string(),
                 state: row.state,
             })
             .collect()

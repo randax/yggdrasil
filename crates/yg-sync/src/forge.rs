@@ -12,6 +12,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use yg_oid::ObjectId;
+
 /// A Forge API response asking the worker fleet to stop making requests for a
 /// bounded period. Adapters surface this typed signal so the reporting worker
 /// can publish the cooldown through the control plane.
@@ -171,8 +173,6 @@ impl RepoSlug {
 #[error("invalid repository slug {0:?}; expected owner/repo")]
 pub struct InvalidRepoSlug(String);
 
-pub use yg_control::{InvalidPollHeadSha as InvalidCommitSha, PollHeadSha as CommitSha};
-
 /// Parsed primary-rate-limit state accompanying a successful Forge response.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ForgeRateObservation {
@@ -199,7 +199,7 @@ pub enum RepoPollOutcome {
         accounting: ConditionalRequestAccounting,
     },
     Head {
-        head: CommitSha,
+        head: ObjectId,
         validators: yg_control::PollValidators,
         rate: ForgeRateObservation,
     },

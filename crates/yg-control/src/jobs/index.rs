@@ -77,7 +77,7 @@ impl ControlPlane {
              FOR UPDATE",
         )
         .bind(job.repo_id)
-        .bind(shard.revision)
+        .bind(shard.revision.as_str())
         .fetch_optional(&mut *tx)
         .await?;
         if !shard_accepts_publication(existing_state) {
@@ -108,9 +108,9 @@ impl ControlPlane {
              RETURNING id",
         )
         .bind(job.repo_id)
-        .bind(shard.revision)
+        .bind(shard.revision.as_str())
         .bind(shard.manifest_key)
-        .bind(shard.commit_sha)
+        .bind(shard.commit_sha.as_str())
         .bind(shard.provenance_level)
         .bind(shard.node_count)
         .bind(shard.edge_count)

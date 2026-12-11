@@ -8,6 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+yg-oid = { version = "0.1.0", path = "../yg-oid" }
+yg-revision = { version = "0.1.0", path = "../yg-revision" }
 anyhow = "1.0.102"
 futures = "0.3.31"
 hex = "0.4.3"
@@ -21,6 +23,7 @@ tantivy = "0.26.1"
 tar = "0.4.46"
 tempfile = "3.27.0"
 tokio = { version = "1.52.3", features = ["rt", "sync", "fs", "io-util"] }
+zstd = "0.13.3"
 
 [dev-dependencies]
 async-trait = "0.1.89"

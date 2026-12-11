@@ -15,6 +15,11 @@ pub const TEST_CURSOR_SECRET: &[u8] = b"issue-63-stable-test-cursor-secret";
 
 pub const DEV_POSTGRES: &str = "postgres://yggdrasil:yggdrasil@localhost:5432";
 
+/// A commit id as the control plane and Shard store take it.
+pub fn oid(sha: &str) -> yg_oid::ObjectId {
+    yg_oid::ObjectId::try_from(sha).expect("a full lowercase git object id")
+}
+
 /// Each test boots against its own freshly created database so tests are
 /// independent and re-runnable.
 pub async fn boot_test_server() -> RunningServer {
@@ -416,6 +421,7 @@ pub struct Harness {
     pub db_name: String,
     pub base: String,
     pub _server: yg_api::RunningServer,
+    metrics: yg_api::Metrics,
     pub sync: yg_sync::SyncWorker,
     pub indexer: yg_index::IndexWorker,
     pub store: std::sync::Arc<dyn object_store::ObjectStore>,
@@ -445,11 +451,21 @@ impl Harness {
             .object_store
             .connect()
             .expect("dev RustFS must be reachable");
-        let server = serve(config).await.expect("boot");
+        // The manually driven index worker shares the server's collectors,
+        // just as the combined CLI role does.
+        let metrics = yg_api::Metrics::new();
+        let server =
+            yg_api::serve_with_metrics(config, metrics.clone(), yg_api::MetricsAccess::Admin)
+                .await
+                .expect("boot");
         let base = format!("http://{}", server.local_addr());
         let sync = yg_sync::SyncWorker::new(control_plane(&db_name).await, &cache);
-        let indexer =
-            yg_index::IndexWorker::new(control_plane(&db_name).await, store.clone(), &cache);
+        let indexer = yg_index::IndexWorker::with_metrics(
+            control_plane(&db_name).await,
+            store.clone(),
+            &cache,
+            metrics.index_worker(),
+        );
         Self {
             _fixture: fixture,
             repo_dir,
@@ -458,6 +474,7 @@ impl Harness {
             db_name,
             base,
             _server: server,
+            metrics,
             sync,
             indexer,
             store,
@@ -472,7 +489,10 @@ impl Harness {
         self._server.wait().await.expect("server drains cleanly");
         let mut config = test_config(&self.db_name);
         config.shard_cache = self._fixture.path().join("shard-cache");
-        self._server = serve(config).await.expect("server restarts");
+        self._server =
+            yg_api::serve_with_metrics(config, self.metrics.clone(), yg_api::MetricsAccess::Admin)
+                .await
+                .expect("server restarts");
         self.base = format!("http://{}", self._server.local_addr());
     }
 
@@ -601,6 +621,11 @@ fn empty_fixture_repo() -> (tempfile::TempDir, std::path::PathBuf, String) {
     // commits demand a signing key; fixtures must not depend on the
     // machine's git config.
     git(&repo, &["config", "commit.gpgsign", "false"]);
+    // file:// speaks upload-pack just like a hosted Forge, but Git
+    // only advertises filtering and serves individual promised objects
+    // when the served repo opts into those capabilities.
+    git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    git(&repo, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
     let url = format!("file://{}", repo.display());
     (root, repo, url)
 }

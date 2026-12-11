@@ -1,25 +1,16 @@
-use yg_shard::Graph;
-
-use crate::resolve::{SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site};
-
-use super::{
-    ExtractedFacts, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
-    extract_simple_language, field_text, mint_symbol, simple_expression_name,
+use super::extraction::{
+    LocalSymbol, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
-pub(super) fn extract_java(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
+use super::{
+    FileExtraction, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
+    extract_simple_language, field_text, simple_expression_name,
+};
+
+pub(super) fn extract_java(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
     extract_simple_language(
         root,
-        path,
-        file_id,
         source,
-        graph,
         SimpleLanguageTag::Java,
         SimpleLanguage {
             imports: extract_java_imports,
@@ -59,7 +50,7 @@ fn collect_java_declaration(
             let Some(name) = field_text(declaration, "name", ctx.source) else {
                 return;
             };
-            let id = mint_symbol(ctx.path, ctx.file_id, name, ctx.id_uses, ctx.graph);
+            let id = ctx.symbols.declare(name);
             ctx.facts.declarations.push((name.to_string(), id));
         }
         "method_declaration" => {
@@ -67,9 +58,9 @@ fn collect_java_declaration(
                 return;
             };
             let symbol_name = java_member_symbol_name(declaration, ctx.source, name);
-            let id = mint_symbol(ctx.path, ctx.file_id, &symbol_name, ctx.id_uses, ctx.graph);
-            ctx.facts.declarations.push((name.to_string(), id.clone()));
-            collect_java_calls(declaration, ctx.source, &id, ctx.path, &mut ctx.facts.calls);
+            let id = ctx.symbols.declare(&symbol_name);
+            ctx.facts.declarations.push((name.to_string(), id));
+            collect_java_calls(declaration, ctx.source, id, &mut ctx.facts.calls);
         }
         "field_declaration" => {
             let mut cursor = declaration.walk();
@@ -78,9 +69,9 @@ fn collect_java_declaration(
                     continue;
                 };
                 let symbol_name = java_member_symbol_name(declaration, ctx.source, name);
-                let id = mint_symbol(ctx.path, ctx.file_id, &symbol_name, ctx.id_uses, ctx.graph);
-                ctx.facts.declarations.push((name.to_string(), id.clone()));
-                collect_java_calls(declarator, ctx.source, &id, ctx.path, &mut ctx.facts.calls);
+                let id = ctx.symbols.declare(&symbol_name);
+                ctx.facts.declarations.push((name.to_string(), id));
+                collect_java_calls(declarator, ctx.source, id, &mut ctx.facts.calls);
             }
         }
         _ => {}
@@ -112,11 +103,7 @@ fn java_containing_type_name<'a>(node: tree_sitter::Node<'_>, source: &'a [u8]) 
     None
 }
 
-fn extract_java_imports(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    source: &[u8],
-) -> Vec<SimpleImport> {
+fn extract_java_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec<SimpleImport> {
     descendants_of_kind(root, "import_declaration")
         .into_iter()
         .filter_map(|declaration| {
@@ -128,7 +115,7 @@ fn extract_java_imports(
                 .ok()?;
             Some(SimpleImport {
                 path: imported.to_string(),
-                location: site(path, declaration),
+                location: site(declaration),
             })
         })
         .collect()
@@ -137,8 +124,7 @@ fn extract_java_imports(
 fn collect_java_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &str,
-    path: &str,
+    caller_id: LocalSymbol,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in descendants_of_kind_before(declaration, "method_invocation", |node| {
@@ -154,9 +140,9 @@ fn collect_java_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.to_string(),
+            caller_id,
             callee: callee.to_string(),
-            location: site(path, call),
+            location: site(call),
         });
     }
     for call in descendants_of_kind_before(declaration, "object_creation_expression", |node| {
@@ -169,9 +155,9 @@ fn collect_java_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.to_string(),
+            caller_id,
             callee: callee.to_string(),
-            location: site(path, call),
+            location: site(call),
         });
     }
 }

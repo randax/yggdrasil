@@ -21,6 +21,7 @@ pub struct Metrics {
     registry: Arc<Registry>,
     control: yg_control::Metrics,
     sync: yg_sync::Metrics,
+    index: yg_index::Metrics,
     shard: yg_shard::Metrics,
     verbs: yg_verbs::Metrics,
 }
@@ -31,12 +32,14 @@ impl Metrics {
         let mut registry = Registry::default();
         let control = yg_control::Metrics::registered(&mut registry);
         let sync = yg_sync::Metrics::registered(&mut registry);
+        let index = yg_index::Metrics::registered(&mut registry);
         let shard = yg_shard::Metrics::registered(&mut registry);
         let verbs = yg_verbs::Metrics::registered(&mut registry);
         Self {
             registry: Arc::new(registry),
             control,
             sync,
+            index,
             shard,
             verbs,
         }
@@ -48,6 +51,10 @@ impl Metrics {
 
     pub fn sync_worker(&self) -> yg_sync::Metrics {
         self.sync.clone()
+    }
+
+    pub fn index_worker(&self) -> yg_index::Metrics {
+        self.index.clone()
     }
 
     pub(crate) fn shard_cache(&self) -> yg_shard::Metrics {
@@ -104,6 +111,11 @@ mod tests {
         let metrics = Metrics::new();
         let mut text = String::new();
         encode(&mut text, &metrics.registry).unwrap();
+        assert!(text.contains("yggdrasil_index_history_walks_total{mode=\"full\"} 0"));
+        assert!(text.contains("yggdrasil_index_history_walks_total{mode=\"incremental\"} 0"));
+        assert!(text.contains("yggdrasil_index_history_commits_walked_total 0"));
+        assert!(text.contains("yggdrasil_index_file_extractions_total{source=\"parsed\"} 0"));
+        assert!(text.contains("yggdrasil_index_file_extractions_total{source=\"cached\"} 0"));
         assert!(text.ends_with("# EOF\n"));
     }
 }

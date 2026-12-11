@@ -21,18 +21,20 @@ pub use forges::{
 pub use jobs::{
     InFlightJobState, JobKind, LeaseToken, LeasedFetch, LeasedIndex, LeasedJob, claim_due_sql,
 };
-pub use metrics::{JobOutcome, JobTimer, Metrics};
+pub use metrics::{
+    JobOutcome, JobStage, JobTimer, Metrics, NoopStageRecorder, StageRecorder, StageTimer,
+    time_stage,
+};
 pub use polling::{
-    DuePoll, InvalidPollHeadSha, PollEtag, PollHeadObservation, PollHeadSha, PollLastModified,
-    PollRecordOutcome, PollValidators,
+    DuePoll, PollEtag, PollHeadObservation, PollLastModified, PollRecordOutcome, PollValidators,
 };
 pub use repos::{
     AddRepo, AddRepoOutcome, IndexedRepo, QualifierConflict, REPO_QUALIFIER_SQL, RepoSyncStatus,
     RepoVisibility, ValidatedAddRepo, VerbTarget, repo_qualifier,
 };
 pub use shards::{
-    SUPERSEDED_SHARDS_PAST_GRACE_SQL, ShardOperationFence, ShardOperationGuard, ShardRecord,
-    ShardState, SupersededShard, finish_shard_operation,
+    CurrentShard, SUPERSEDED_SHARDS_PAST_GRACE_SQL, ShardOperationFence, ShardOperationGuard,
+    ShardRecord, ShardState, SupersededShard, finish_shard_operation,
 };
 pub use tokens::{
     AuthenticatedMemberToken, IssuedMemberToken, MAX_MEMBER_TOKEN_LIFETIME_SECONDS, MemberName,

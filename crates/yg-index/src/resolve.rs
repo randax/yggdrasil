@@ -4,162 +4,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use yg_shard::{Edge, EdgeKind, Graph, Node, Provenance, SYNTACTIC_MATCH};
 
+use crate::pass::extraction::{
+    FileFacts, GoFileFacts, GoReference, LocalSymbol, Position, SimpleFileFacts, SimpleLanguageTag,
+};
+
 /// Confidence cap for IMPLEMENTS, which matches method *names* only —
 /// signatures are invisible to a reasonable syntactic pass, so even a
 /// unique match stays a coin flip (ADR 0006).
 const NAME_ONLY_MATCH: f64 = 0.5;
-
-/// What phase 1 distills one Go file into: every name phase 2 must
-/// resolve, every site it cites — and nothing else. The parse tree and
-/// source are gone by the time this exists.
-pub(crate) struct GoFileFacts {
-    /// The File node's id, exactly as phase 1 minted it.
-    pub(crate) file_id: String,
-    /// The file's directory — Go's package boundary for scoping (one
-    /// package per directory, with rare exceptions like `_test`
-    /// packages that heuristic resolution accepts conflating).
-    pub(crate) dir: String,
-    /// Imports in declaration order.
-    pub(crate) imports: Vec<GoImport>,
-    /// Call sites in document order.
-    pub(crate) calls: Vec<GoCall>,
-    /// Embedded-type references in document order.
-    pub(crate) embeds: Vec<GoEmbed>,
-    /// Declared functions, `(bare name, symbol id)`, declaration order.
-    pub(crate) functions: Vec<(String, String)>,
-    /// Declared methods, declaration order.
-    pub(crate) methods: Vec<GoMethod>,
-    /// Declared types, declaration order.
-    pub(crate) types: Vec<GoType>,
-    /// Whether the file has a dot import (`import . "…"`), which brings
-    /// another package's names into this file's scope unqualified. When
-    /// set, an unqualified name with no same-package declaration may be
-    /// the dot-imported package's, so repo-wide fallback resolution is
-    /// suppressed rather than guessing a far-off same-named repo symbol.
-    pub(crate) has_dot_import: bool,
-}
-
-/// One import spec: the path it names, where it sits, and the name call
-/// sites qualify with — None for blank (`_`) and dot (`.`) imports,
-/// which are witnessed imports like any other but introduce no
-/// qualifying name.
-pub(crate) struct GoImport {
-    pub(crate) local_name: Option<String>,
-    pub(crate) path: String,
-    pub(crate) location: String,
-    /// A dot import (`import . "…"`): no qualifying name, but it does
-    /// pull the package's exported names into unqualified scope.
-    pub(crate) dot: bool,
-}
-
-/// One call site, attributed to its enclosing declared symbol.
-pub(crate) struct GoCall {
-    pub(crate) caller_id: String,
-    pub(crate) callee: GoReference,
-    pub(crate) location: String,
-}
-
-/// One embedded type inside a struct or interface declaration.
-pub(crate) struct GoEmbed {
-    pub(crate) subject_id: String,
-    /// Whether the embedding type is an interface. An interface embeds
-    /// only interfaces, so when this is set a target that resolves to a
-    /// concrete repo type is a generic constraint (`interface { MyInt }`),
-    /// not an embedding, and yields no EXTENDS edge.
-    pub(crate) subject_is_interface: bool,
-    pub(crate) reference: GoReference,
-    pub(crate) location: String,
-}
-
-/// A name reference, classified at parse time against its spelling and
-/// the file's own imports — everything per-file is settled in phase 1;
-/// only the repo-wide resolution is left for phase 2.
-pub(crate) enum GoReference {
-    /// A bare name: resolved with package scoping.
-    Unqualified(String),
-    /// `pkg.Name` where pkg names one of the file's imports: resolved
-    /// inside that import's package alone.
-    Imported { import_path: String, name: String },
-    /// `x.Name(…)` whose base names no import: a method reference,
-    /// resolved repo-wide by bare name — the receiver's type is
-    /// invisible syntactically.
-    Method(String),
-}
-
-/// One declared method. `receiver` is None when the receiver is
-/// unreadable (mid-edit code): such a method still answers method-call
-/// resolution by name, but cannot join a type's method set.
-pub(crate) struct GoMethod {
-    pub(crate) receiver: Option<String>,
-    pub(crate) name: String,
-    pub(crate) id: String,
-}
-
-/// One declared type. `interface` describes an interface's method set;
-/// None marks a concrete type.
-pub(crate) struct GoType {
-    pub(crate) name: String,
-    pub(crate) id: String,
-    pub(crate) interface: Option<InterfaceShape>,
-}
-
-/// Minimal facts for syntactic language packs whose M0 contract is
-/// Symbols, DEFINES, package IMPORTS, and name-based CALLS.
-pub(crate) struct SimpleFileFacts {
-    pub(crate) language: SimpleLanguageTag,
-    pub(crate) file_id: String,
-    pub(crate) dir: String,
-    pub(crate) imports: Vec<SimpleImport>,
-    pub(crate) calls: Vec<SimpleCall>,
-    pub(crate) declarations: Vec<(String, String)>,
-}
-
-/// A logical resolution family for the non-Go syntactic language packs.
-/// Resolution never crosses these boundaries, even when two languages use the
-/// same spelling. ECMAScript grammars share one family so mixed TS/TSX/JS
-/// repositories resolve calls across file extensions.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum SimpleLanguageTag {
-    EcmaScript,
-    Python,
-    Rust,
-    Java,
-}
-
-pub(crate) struct SimpleImport {
-    pub(crate) path: String,
-    pub(crate) location: String,
-}
-
-pub(crate) struct SimpleCall {
-    pub(crate) caller_id: String,
-    pub(crate) callee: String,
-    pub(crate) location: String,
-}
-
-pub(crate) struct SimpleExtractionCtx<'a, 'b> {
-    pub(crate) source: &'a [u8],
-    pub(crate) path: &'a str,
-    pub(crate) file_id: &'a str,
-    pub(crate) graph: &'b mut Graph,
-    pub(crate) id_uses: &'b mut HashMap<String, u32>,
-    pub(crate) facts: &'b mut SimpleFileFacts,
-}
-
-/// An interface declaration's shape, for IMPLEMENTS matching.
-pub(crate) struct InterfaceShape {
-    /// Method names declared directly in the interface body.
-    pub(crate) direct_methods: BTreeSet<String>,
-    /// Number of lone named type elements that phase 2 must resolve as
-    /// embedded interfaces. Keeping the syntactic count lets resolution
-    /// reject a malformed embed that phase 1 could not turn into a
-    /// typed reference instead of silently treating it as absent.
-    pub(crate) embedded_count: usize,
-    /// Whether the body contains a union, approximation, or other type
-    /// element that is a generic constraint rather than an interface
-    /// embed. Constraint interfaces do not drive IMPLEMENTS edges.
-    pub(crate) has_type_constraints: bool,
-}
 
 /// Everything the repo declares, by the name a reference would spell.
 /// Candidate lists hold `(symbol id, package dir)` in declaration order
@@ -209,7 +61,7 @@ impl SimpleSymbolIndex {
                     .entry(name.clone())
                     .or_default()
                     .push(SimpleSymbol {
-                        id: id.clone(),
+                        id: file.id(*id).to_string(),
                         file_id: file.file_id.clone(),
                         dir: file.dir.clone(),
                     });
@@ -262,23 +114,23 @@ impl SymbolIndex {
                     .functions
                     .entry(name.clone())
                     .or_default()
-                    .push((id.clone(), file.dir.clone()));
+                    .push((file.id(*id).to_string(), file.dir.clone()));
             }
             for method in &file.methods {
                 index
                     .methods
                     .entry(method.name.clone())
                     .or_default()
-                    .push((method.id.clone(), file.dir.clone()));
+                    .push((file.id(method.id).to_string(), file.dir.clone()));
             }
             for declared in &file.types {
                 index
                     .types
                     .entry(declared.name.clone())
                     .or_default()
-                    .push((declared.id.clone(), file.dir.clone()));
+                    .push((file.id(declared.id).to_string(), file.dir.clone()));
                 if declared.interface.is_some() {
-                    index.interface_ids.insert(declared.id.clone());
+                    index.interface_ids.insert(file.id(declared.id).to_string());
                 }
             }
             for import in &file.imports {
@@ -437,19 +289,28 @@ fn resolve_import_dirs(modules: &[(String, String)], import_path: &str) -> Vec<S
     dirs
 }
 
+/// Where one reference sits: the declaration it belongs to and its
+/// position, both local to `file`.
+struct Reference<'a, F> {
+    file: &'a FileFacts<F>,
+    from: LocalSymbol,
+    at: &'a Position,
+}
+
 /// One edge per candidate at split confidence — ADR 0006's ambiguity
 /// policy in one place: N candidates share SYNTACTIC_MATCH equally,
 /// recorded rather than dropped; no candidates, no edges.
-fn push_candidate_edges(
+fn push_candidate_edges<F>(
     graph: &mut Graph,
-    src: &str,
+    reference: &Reference<'_, F>,
     candidates: &[&str],
     kind: EdgeKind,
-    location: &str,
 ) {
     if candidates.is_empty() {
         return;
     }
+    let src = reference.file.id(reference.from);
+    let location = reference.file.site(reference.at);
     let confidence = SYNTACTIC_MATCH / candidates.len() as f64;
     for target in candidates {
         graph.edges.push(Edge {
@@ -458,19 +319,9 @@ fn push_candidate_edges(
             kind,
             provenance: Provenance::Syntactic,
             confidence,
-            location: Some(location.to_string()),
+            location: Some(location.clone()),
         });
     }
-}
-
-/// The `<path>:<line>:<col>` (1-based) site of a parse-tree node. The
-/// column is a byte offset within the line (what tree-sitter reports),
-/// not a display column — it primarily disambiguates two sites on one
-/// line, which would otherwise be byte-identical rows; a consumer that
-/// needs a display column maps bytes→characters against the source.
-pub(crate) fn site(path: &str, node: tree_sitter::Node<'_>) -> String {
-    let position = node.start_position();
-    format!("{path}:{}:{}", position.row + 1, position.column + 1)
 }
 
 /// IMPORTS edges for one file (phase 2): each import spec connects the
@@ -514,7 +365,7 @@ fn emit_import_edges(
         emit_import(
             &file.file_id,
             &import.path,
-            &import.location,
+            &file.site(&import.location),
             &targets,
             confidence,
             imported,
@@ -531,13 +382,12 @@ fn emit_call_edges(file: &GoFileFacts, index: &SymbolIndex, graph: &mut Graph) {
     let allow_repo_wide = !file.has_dot_import;
     for call in &file.calls {
         let candidates = index.resolve_callee(&call.callee, &file.dir, allow_repo_wide);
-        push_candidate_edges(
-            graph,
-            &call.caller_id,
-            &candidates,
-            EdgeKind::Calls,
-            &call.location,
-        );
+        let reference = Reference {
+            file,
+            from: call.caller_id,
+            at: &call.location,
+        };
+        push_candidate_edges(graph, &reference, &candidates, EdgeKind::Calls);
     }
 }
 
@@ -553,13 +403,12 @@ fn emit_extends_edges(file: &GoFileFacts, index: &SymbolIndex, graph: &mut Graph
         if embed.subject_is_interface {
             candidates.retain(|id| index.interface_ids.contains(*id));
         }
-        push_candidate_edges(
-            graph,
-            &embed.subject_id,
-            &candidates,
-            EdgeKind::Extends,
-            &embed.location,
-        );
+        let reference = Reference {
+            file,
+            from: embed.subject_id,
+            at: &embed.location,
+        };
+        push_candidate_edges(graph, &reference, &candidates, EdgeKind::Extends);
     }
 }
 
@@ -601,7 +450,7 @@ fn resolve_interface_methods(
                 continue;
             };
             pending.insert(
-                declared.id.clone(),
+                file.id(declared.id).to_string(),
                 PendingInterfaceMethods {
                     methods: shape.direct_methods.clone(),
                     embeds: Vec::with_capacity(shape.embedded_count),
@@ -616,7 +465,7 @@ fn resolve_interface_methods(
     for file in files {
         let allow_repo_wide = !file.has_dot_import;
         for embed in &file.embeds {
-            let Some(methods) = pending.get_mut(&embed.subject_id) else {
+            let Some(methods) = pending.get_mut(file.id(embed.subject_id)) else {
                 continue;
             };
             methods.observed_embeds += 1;
@@ -641,10 +490,11 @@ fn resolve_interface_methods(
         let mut progress = Vec::new();
         for file in files {
             for declared in &file.types {
-                if resolved.contains_key(&declared.id) {
+                let id = file.id(declared.id);
+                if resolved.contains_key(id) {
                     continue;
                 }
-                let Some(methods) = pending.get(&declared.id) else {
+                let Some(methods) = pending.get(id) else {
                     continue;
                 };
                 if methods.blocked || !methods.embeds.iter().all(|id| resolved.contains_key(id)) {
@@ -660,7 +510,7 @@ fn resolve_interface_methods(
                             .cloned(),
                     );
                 }
-                progress.push((declared.id.clone(), transitive));
+                progress.push((id.to_string(), transitive));
             }
         }
         if progress.is_empty() {
@@ -708,7 +558,7 @@ fn emit_implements_edges(files: &[GoFileFacts], index: &SymbolIndex, graph: &mut
                 concrete
                     .entry((file.dir.as_str(), declared.name.as_str()))
                     .or_default()
-                    .push(&declared.id);
+                    .push(file.id(declared.id));
             }
         }
     }
@@ -718,7 +568,8 @@ fn emit_implements_edges(files: &[GoFileFacts], index: &SymbolIndex, graph: &mut
             // Only interfaces whose transitive method set resolved can
             // be matched. Empty interfaces (`any`) match nothing —
             // everything satisfies them, so those edges would be noise.
-            let Some(needed) = interface_methods.get(&declared.id) else {
+            let interface_id = file.id(declared.id);
+            let Some(needed) = interface_methods.get(interface_id) else {
                 continue;
             };
             if needed.is_empty() {
@@ -745,7 +596,7 @@ fn emit_implements_edges(files: &[GoFileFacts], index: &SymbolIndex, graph: &mut
                 for type_id in concrete.get(key).map(Vec::as_slice).unwrap_or(&[]) {
                     graph.edges.push(Edge {
                         src: type_id.to_string(),
-                        dst: declared.id.clone(),
+                        dst: interface_id.to_string(),
                         kind: EdgeKind::Implements,
                         provenance: Provenance::Syntactic,
                         confidence: NAME_ONLY_MATCH,
@@ -766,7 +617,7 @@ fn emit_simple_import_edges(
         emit_import(
             &file.file_id,
             &import.path,
-            &import.location,
+            &file.site(&import.location),
             &[],
             SYNTACTIC_MATCH,
             imported,
@@ -815,13 +666,12 @@ fn emit_import(
 fn emit_simple_call_edges(file: &SimpleFileFacts, index: &SimpleSymbolIndex, graph: &mut Graph) {
     for call in &file.calls {
         let candidates = index.resolve(file, &call.callee);
-        push_candidate_edges(
-            graph,
-            &call.caller_id,
-            &candidates,
-            EdgeKind::Calls,
-            &call.location,
-        );
+        let reference = Reference {
+            file,
+            from: call.caller_id,
+            at: &call.location,
+        };
+        push_candidate_edges(graph, &reference, &candidates, EdgeKind::Calls);
     }
 }
 

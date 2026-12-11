@@ -1,5 +1,8 @@
 //! Repository polling, validators, and fetch scheduling.
 
+use anyhow::Context;
+use yg_oid::{InvalidObjectId, ObjectId};
+
 use crate::ControlPlane;
 use crate::forges::ForgeUrl;
 use crate::jobs::{JobKind, enqueue_job_unless_in_flight};
@@ -75,57 +78,25 @@ pub struct PollValidators {
     pub last_modified: Option<PollLastModified>,
 }
 
-/// A full Git commit object id observed by a repository-head poll.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PollHeadSha(String);
+/// A nullable object-id column, decoded once at the row boundary. The
+/// poll queries discard a stored head [`ObjectId`] would reject before
+/// returning it, so one bad value cannot fail every poll of its repo.
+#[derive(Debug)]
+struct StoredHead(Option<ObjectId>);
 
-impl PollHeadSha {
-    pub fn parse(value: impl Into<String>) -> Result<Self, InvalidPollHeadSha> {
-        let value = value.into();
-        if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            Ok(Self(value))
-        } else {
-            Err(InvalidPollHeadSha(value))
-        }
-    }
+impl TryFrom<Option<String>> for StoredHead {
+    type Error = InvalidObjectId;
 
-    pub fn as_str(&self) -> &str {
-        &self.0
+    fn try_from(column: Option<String>) -> Result<Self, Self::Error> {
+        column.map(ObjectId::try_from).transpose().map(Self)
     }
 }
-
-impl std::fmt::Display for PollHeadSha {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.as_str())
-    }
-}
-
-impl sqlx::Type<sqlx::Postgres> for PollHeadSha {
-    fn type_info() -> sqlx::postgres::PgTypeInfo {
-        <String as sqlx::Type<sqlx::Postgres>>::type_info()
-    }
-
-    fn compatible(ty: &sqlx::postgres::PgTypeInfo) -> bool {
-        <String as sqlx::Type<sqlx::Postgres>>::compatible(ty)
-    }
-}
-
-impl<'row> sqlx::Decode<'row, sqlx::Postgres> for PollHeadSha {
-    fn decode(value: sqlx::postgres::PgValueRef<'row>) -> Result<Self, sqlx::error::BoxDynError> {
-        let value = <String as sqlx::Decode<sqlx::Postgres>>::decode(value)?;
-        Self::parse(value).map_err(Into::into)
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("invalid poll head sha {0:?}")]
-pub struct InvalidPollHeadSha(String);
 
 /// What a successful conditional request established about the remote head.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PollHeadObservation {
     NotModified,
-    Head(PollHeadSha),
+    Head(ObjectId),
 }
 
 /// The atomic result of persisting a poll and reconciling its observed head.
@@ -161,14 +132,16 @@ pub struct DuePoll {
     pub poll_interval_seconds: Option<i32>,
     /// The repo's sync position — the commit a moved head is compared
     /// against. Never NULL: the claim gates on it.
-    pub synced_commit: String,
+    #[sqlx(try_from = "String")]
+    pub synced_commit: ObjectId,
     /// Conditional requests per minute allowed against this forge.
     pub rate_budget: i32,
     /// Seconds this repo was overdue when claimed for polling.
     pub poll_lag_seconds: f64,
     poll_etag: Option<PollEtag>,
     poll_last_modified: Option<PollLastModified>,
-    poll_observed_head: Option<PollHeadSha>,
+    #[sqlx(try_from = "Option<String>")]
+    poll_observed_head: StoredHead,
     poll_observed_head_was_invalid: bool,
 }
 
@@ -182,8 +155,8 @@ impl DuePoll {
     }
 
     /// The last moved head whose fetch has not yet been queued.
-    pub fn observed_head(&self) -> Option<&PollHeadSha> {
-        self.poll_observed_head.as_ref()
+    pub fn observed_head(&self) -> Option<&ObjectId> {
+        self.poll_observed_head.0.as_ref()
     }
 }
 
@@ -208,7 +181,7 @@ impl ControlPlane {
             "WITH due AS (
                  SELECT r.id,
                         r.poll_observed_head IS NOT NULL
-                            AND r.poll_observed_head !~ '^[0-9A-Fa-f]{40}$'
+                            AND r.poll_observed_head !~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
                             AS poll_observed_head_was_invalid,
                         greatest(extract(epoch FROM now() - r.next_poll_at), 0)::float8
                             AS poll_lag_seconds
@@ -284,11 +257,11 @@ impl ControlPlane {
             PollHeadObservation::NotModified => None,
             PollHeadObservation::Head(head) => Some(head.as_str()),
         };
-        let row: Option<(bool, Option<PollHeadSha>, Option<String>, bool)> = sqlx::query_as(
+        let row: Option<(bool, Option<String>, Option<String>, bool)> = sqlx::query_as(
             "WITH target AS (
                  SELECT id,
                         poll_observed_head IS NOT NULL
-                            AND poll_observed_head !~ '^[0-9A-Fa-f]{40}$'
+                            AND poll_observed_head !~ '^([0-9a-f]{40}|[0-9a-f]{64})$'
                             AS poll_observed_head_was_invalid
                  FROM repos
                  WHERE id = $1
@@ -325,10 +298,13 @@ impl ControlPlane {
         if observed_head_was_invalid {
             eprintln!("warning: discarded invalid persisted poll head for repository {repo_id}");
         }
+        let StoredHead(observed_head) = StoredHead::try_from(observed_head)
+            .context("the stored poll head is not a git object id")?;
+        let StoredHead(synced_commit) = StoredHead::try_from(synced_commit)
+            .context("the repo's sync position is not a git object id")?;
         let moved = observed_head
-            .as_ref()
-            .zip(synced_commit.as_deref())
-            .is_some_and(|(observed, synced)| observed.as_str() != synced);
+            .zip(synced_commit)
+            .is_some_and(|(observed, synced)| observed != synced);
         let queued = if included && moved {
             enqueue_job_unless_in_flight(&mut tx, JobKind::Fetch, repo_id).await?
         } else {

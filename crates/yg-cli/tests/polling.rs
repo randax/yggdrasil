@@ -307,7 +307,7 @@ async fn a_poll_that_races_an_existing_fetch_retries_soon_if_that_fetch_was_stal
 
     assert!(
         control
-            .complete_fetch(&stale_fetch, &first_head)
+            .complete_fetch(&stale_fetch, &common::oid(&first_head))
             .await
             .unwrap(),
         "the already-leased fetch completes with the old head"
@@ -358,8 +358,7 @@ async fn a_304_retries_a_moved_head_hidden_behind_a_stale_fetch_lease() {
         .unwrap()
         .expect("the old-head fetch is leased before polling sees the move");
 
-    let moved_head =
-        yg_sync::forge::CommitSha::parse("0123456789abcdef0123456789abcdef01234567").unwrap();
+    let moved_head = common::oid("0123456789abcdef0123456789abcdef01234567");
     let moved_validators = yg_control::PollValidators {
         etag: Some(yg_control::PollEtag::new(b"\"head-b\"")),
         last_modified: None,
@@ -383,7 +382,7 @@ async fn a_304_retries_a_moved_head_hidden_behind_a_stale_fetch_lease() {
     assert!(worker.poll_once(&poll_config()).await.unwrap());
     assert!(
         control
-            .complete_fetch(&stale_fetch, &first_head)
+            .complete_fetch(&stale_fetch, &common::oid(&first_head))
             .await
             .unwrap(),
         "the stale fetch completes without advancing the sync position"
@@ -405,7 +404,7 @@ async fn a_304_retries_a_moved_head_hidden_behind_a_stale_fetch_lease() {
         .expect("exactly one fresh fetch is queued for the moved head");
     assert!(
         control
-            .complete_fetch(&moved_fetch, moved_head.as_str())
+            .complete_fetch(&moved_fetch, &moved_head)
             .await
             .unwrap()
     );
@@ -611,7 +610,7 @@ async fn a_github_200_persists_validators_and_enqueues_exactly_one_fetch() {
         )),
     };
     let moved = || yg_sync::forge::RepoPollOutcome::Head {
-        head: yg_sync::forge::CommitSha::parse("0123456789abcdef0123456789abcdef01234567").unwrap(),
+        head: common::oid("0123456789abcdef0123456789abcdef01234567"),
         validators: validators.clone(),
         rate: yg_sync::forge::ForgeRateObservation::default(),
     };

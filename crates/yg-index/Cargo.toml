@@ -8,10 +8,18 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+yg-oid = { version = "0.1.0", path = "../yg-oid" }
+yg-revision = { version = "0.1.0", path = "../yg-revision" }
 anyhow = "1.0.102"
 futures = "0.3.31"
+hex = "0.4.3"
 object_store = "0.13.2"
+prometheus-client.workspace = true
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150", features = ["raw_value"] }
+sha2.workspace = true
 tempfile = "3.27.0"
+thiserror = "2"
 tokio = { version = "1.52.3", features = ["rt", "process", "time"] }
 tracing = "0.1.44"
 tree-sitter = "0.26.9"
@@ -24,6 +32,9 @@ tree-sitter-typescript = "0.23.2"
 yg-control = { version = "0.1.0", path = "../yg-control" }
 yg-shard = { version = "0.1.0", path = "../yg-shard" }
 yg-sync = { version = "0.1.0", path = "../yg-sync" }
+
+[build-dependencies]
+toml = "0.9.12"
 
 [features]
 # Exposes the Shard revision lifecycle contract cases to the e2e suite.

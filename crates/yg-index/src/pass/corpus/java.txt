@@ -1,0 +1,42 @@
+package gadgets.app;
+
+import gadgets.Widget;
+import gadgets.util.*;
+import static gadgets.Helpers.format;
+import static gadgets.Constants.*;
+
+class Target {
+    static final int LIMIT = compute();
+    private String label = format("label"), other;
+
+    Target() { this("default"); helper(); }
+
+    Target(String label) { this.label = label; }
+
+    static void target() {}
+
+    void helper() { Widget.create().render(); }
+}
+
+interface Renderer { void render(); default void twice() { render(); render(); } }
+
+enum State { READY, DONE; State next() { return valueOf("DONE"); } }
+
+record Point(int x, int y) { int sum() { return Math.addExact(x, y); } }
+
+@interface Marker { String value() default ""; }
+
+class Outer {
+    int value = 2;
+    Runnable task = () -> Target.target();
+
+    void outer() {
+        class Inner { void inner() { target(); new Target(); } }
+        new Inner().inner();
+    }
+
+    static class Nested {
+        int depth = Target.LIMIT;
+        void nested() { new Outer().outer(); }
+    }
+}

@@ -20,9 +20,11 @@ proxy in front of port 7311.
 
 The root `Dockerfile` builds the `yg` release binary with the Rust 1.96.0
 toolchain pinned by `rust-toolchain.toml`. The runtime is
-`debian:bookworm-slim`, runs as the numeric non-root user `10001:10001`, and
+`debian:trixie-slim`, runs as the numeric non-root user `10001:10001`, and
 contains only the runtime tools the combined role needs: Git, tar, and CA
-certificates. The image defaults to `yg serve --role=all`.
+certificates (Git 2.45+ is required for disabling lazy blob fetches; a worker
+refuses to start with an older git). The image
+defaults to `yg serve --role=all`.
 
 Build it locally:
 
@@ -130,6 +132,14 @@ Compose prefixes volume names with the project name (`yggdrasil-dev` by
 default). Never run `docker compose down --volumes` against a deployment whose
 data you intend to retain. Back up Postgres and RustFS as one recovery point so
 database Shard pointers cannot outpace the stored objects.
+
+Workers repair their own mirrors in `server-git-cache`: stale git lock files
+are removed before each fetch, and a mirror git reports as damaged is
+re-cloned once its remote answers. A mirror git cannot open at all (for
+example an unparseable `config`, `packed-refs` or `shallow` file) is not
+judged damaged, so its jobs keep
+failing with git's own error; delete that repo's `<repo id>.git` directory
+from the cache and the next job clones it afresh.
 
 ## Upgrade
 

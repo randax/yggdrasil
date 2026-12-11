@@ -11,9 +11,10 @@ use futures::TryStreamExt;
 use object_store::ObjectStore;
 use object_store::path::Path;
 use yg_control::{
-    ControlPlane, LeasedIndex, ShardOperationFence, ShardOperationGuard, ShardRecord, ShardState,
-    SupersededShard, finish_shard_operation,
+    ControlPlane, JobStage, LeasedIndex, ShardOperationFence, ShardOperationGuard, ShardRecord,
+    ShardState, StageRecorder, StageTimer, SupersededShard, finish_shard_operation, time_stage,
 };
+use yg_oid::ObjectId;
 use yg_shard::{PreparedShard, PublishedShard};
 
 #[cfg(any(test, feature = "contract"))]
@@ -220,8 +221,9 @@ pub async fn publish_revision<C, P, F>(
     control: &C,
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
     prepare: P,
+    recorder: &dyn StageRecorder,
 ) -> anyhow::Result<Publication<C::Fence>>
 where
     C: RevisionControl,
@@ -235,11 +237,11 @@ where
     // revisions deliberately miss this fastpath: the locked state check below
     // remains authoritative and decides deferral.
     let before_lock = prepare_or_reuse_published(
-        || control.revision_state(repo_id, &revision),
+        || control.revision_state(repo_id, revision.as_str()),
         || yg_shard::published_shard(store, repo_id, commit),
         || async {
             control
-                .lock_revision(repo_id, &revision)
+                .lock_revision(repo_id, revision.as_str())
                 .await
                 .context("locking the Shard revision for publication")
         },
@@ -258,17 +260,24 @@ where
     // Only publication needs serialization: after taking the lock, re-check
     // reclamation and existing publication before the first object write.
     let operation = control
-        .lock_revision(repo_id, &revision)
+        .lock_revision(repo_id, revision.as_str())
         .await
         .context("locking the Shard revision for publication")?;
-    if control.revision_state(repo_id, &revision).await? == Some(ShardState::Reclaiming) {
+    if control.revision_state(repo_id, revision.as_str()).await? == Some(ShardState::Reclaiming) {
         return Ok(Publication(Attempt::ReclamationInProgress { operation }));
     }
     // Revisions are deterministic per commit: a publisher that won while this
     // worker parsed lets us reuse its artifact without object writes.
     let shard = match yg_shard::published_shard(store, repo_id, commit).await? {
         Some(published) => published,
-        None => yg_shard::publish_shard(store, repo_id, commit, prepared).await?,
+        None => {
+            time_stage(
+                recorder,
+                JobStage::Upload,
+                yg_shard::publish_shard(store, repo_id, commit, prepared),
+            )
+            .await?
+        }
     };
     Ok(Publication(Attempt::Published { shard, operation }))
 }
@@ -277,9 +286,11 @@ where
 pub async fn settle_publication<C: RevisionControl>(
     control: &C,
     job: &C::Job,
-    commit: &str,
+    commit: &ObjectId,
     publication: Publication<C::Fence>,
+    recorder: &dyn StageRecorder,
 ) -> anyhow::Result<PublicationSettlement> {
+    let _stage = StageTimer::new(recorder, JobStage::Publish);
     match publication.0 {
         Attempt::Published { shard, operation } => {
             let applied = finish_shard_operation(
@@ -428,7 +439,7 @@ mod tests {
     async fn an_already_published_revision_rechecks_under_lock_without_preparation() {
         let store = Arc::new(object_store::memory::InMemory::new());
         let repo_id = 17;
-        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let commit = &ObjectId::try_from("0123456789abcdef0123456789abcdef01234567").unwrap();
         let fixture = yg_shard::prepare_shard(yg_shard::Graph::default(), Vec::new())
             .await
             .expect("fixture segments build");
@@ -520,7 +531,7 @@ mod tests {
                 // Present for the lock-free probe, gone once the lock is held.
                 let first = probes.fetch_add(1, Ordering::SeqCst) == 0;
                 Ok(first.then(|| PublishedShard {
-                    revision: "revision".to_string(),
+                    revision: yg_revision::Revision::try_from("revision").unwrap(),
                     manifest_key: "manifest".to_string(),
                     node_count: 0,
                     edge_count: 0,

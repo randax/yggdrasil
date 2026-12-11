@@ -4130,6 +4130,8 @@ dependencies = [
  "tokio",
  "tracing",
  "yg-control",
+ "yg-index",
+ "yg-oid",
  "yg-shard",
  "yg-sync",
  "yg-verbs",
@@ -4161,6 +4163,8 @@ dependencies = [
  "yg-api",
  "yg-control",
  "yg-index",
+ "yg-oid",
+ "yg-revision",
  "yg-shard",
  "yg-sync",
  "yg-verbs",
@@ -4178,6 +4182,8 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
+ "yg-oid",
+ "yg-revision",
 ]
 
 [[package]]
@@ -4186,9 +4192,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "futures",
+ "hex",
  "object_store",
+ "prometheus-client",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
  "tempfile",
+ "thiserror",
  "tokio",
+ "toml",
  "tracing",
  "tree-sitter",
  "tree-sitter-go",
@@ -4198,8 +4211,27 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "yg-control",
+ "yg-oid",
+ "yg-revision",
  "yg-shard",
  "yg-sync",
+]
+
+[[package]]
+name = "yg-oid"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "yg-revision"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "yg-oid",
 ]
 
 [[package]]
@@ -4220,6 +4252,9 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "yg-oid",
+ "yg-revision",
+ "zstd",
 ]
 
 [[package]]
@@ -4236,6 +4271,7 @@ dependencies = [
  "tokio",
  "tracing",
  "yg-control",
+ "yg-oid",
 ]
 
 [[package]]

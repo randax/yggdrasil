@@ -363,6 +363,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn aged_rowless_history_facts_only_prefix_is_reclaimed() {
+        let store = InMemory::new();
+        let facts = Path::from(yg_shard::history_facts_key(
+            7,
+            &yg_revision::Revision::try_from("abandoned").unwrap(),
+        ));
+        // A crash before manifest publication may leave only history
+        // facts. Their contents are irrelevant to prefix reclamation.
+        store.put(&facts, "unserved facts".into()).await.unwrap();
+
+        let report = reconcile_orphans_at(
+            &TestControl::orphan(),
+            &store,
+            SystemTime::now() + ORPHAN_RECONCILE_GRACE + Duration::from_secs(1),
+            ORPHAN_RECONCILE_GRACE,
+            ORPHAN_RECLAIM_CAP,
+            &TestEvents::default(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.reclaimed, 1);
+        assert!(matches!(
+            store.head(&facts).await,
+            Err(object_store::Error::NotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
     async fn fresh_prefix_is_not_reclaimed() {
         let store = InMemory::new();
         put_revision(&store, 8, "publishing").await;

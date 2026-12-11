@@ -1,5 +1,7 @@
 //! Fetch job claims, completion, and on-demand requests.
 
+use yg_oid::ObjectId;
+
 use super::{JobKind, LeasedFetch, claim_due_sql, enqueue_job_unless_in_flight, settle_leased_job};
 use crate::ControlPlane;
 use crate::discovery::DiscoveryState;
@@ -38,7 +40,11 @@ impl ControlPlane {
     /// whether the result was applied — `false` means this worker's lease
     /// had lapsed and another claim owns the job now, so the result was
     /// discarded.
-    pub async fn complete_fetch(&self, job: &LeasedFetch, commit: &str) -> anyhow::Result<bool> {
+    pub async fn complete_fetch(
+        &self,
+        job: &LeasedFetch,
+        commit: &ObjectId,
+    ) -> anyhow::Result<bool> {
         let mut tx = self.pool.begin().await?;
         // Lock order: repos before jobs, like every transaction that
         // touches both (add_repo, complete_index). Mixed orders here
@@ -64,7 +70,7 @@ impl ControlPlane {
         // by complete_index when it notices the repo moved on.
         enqueue_job_unless_in_flight(&mut tx, JobKind::Index, job.repo_id).await?;
         sqlx::query("UPDATE repos SET last_synced_commit = $1 WHERE id = $2")
-            .bind(commit)
+            .bind(commit.as_str())
             .bind(job.repo_id)
             .execute(&mut *tx)
             .await?;

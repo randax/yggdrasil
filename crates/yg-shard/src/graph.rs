@@ -202,7 +202,7 @@ impl EdgeKind {
 /// A graph node. IDs are stable content-derived strings relative to the
 /// repo (`file:<path>`, `sym:<path>#<name>`) so Shard rebuilds don't
 /// invalidate references held by agents mid-session (RFC 0001 §5).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     pub id: String,
     pub kind: NodeKind,
@@ -290,7 +290,7 @@ impl Node {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Edge {
     pub src: String,
     pub dst: String,
@@ -308,7 +308,7 @@ pub struct Edge {
 }
 
 /// The graph segment of one Shard, as produced by an indexing pass.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
