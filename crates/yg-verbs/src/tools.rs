@@ -258,6 +258,7 @@ mod tests {
     fn node_address_schema_documents_exact_matching_and_bounded_ambiguity() {
         for verb in [Verb::Node, Verb::Neighbors, Verb::History] {
             let schema = verb.tool().input_schema();
+            assert_eq!(schema["required"], json!(["id"]), "{}", verb.label());
             let description = schema["properties"]["id"]["description"]
                 .as_str()
                 .expect("node-address id has a description");

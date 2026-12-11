@@ -22,6 +22,7 @@ mod verbs;
 mod wire;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
 use axum::Router;
@@ -79,13 +80,14 @@ impl AppState {
     /// while detached search execution finishes or reaches its own bound.
     async fn search(
         &self,
+        requester: yg_control::Requester,
         request: yg_verbs::SearchRequest,
     ) -> Result<yg_verbs::SearchWireResponse, yg_verbs::VerbError> {
         let timer = self.engine.metrics().timer(yg_verbs::Verb::Search);
         let engine = self.engine.clone();
         let response = self
             .search_limiter
-            .run(move || async move { engine.search(request).await })
+            .run(move || async move { engine.search(requester, request).await })
             .await
             .map_err(search_execution_error)??;
         drop(timer);
@@ -198,11 +200,12 @@ async fn serve_with_metrics_registry_and_protection(
         metrics.shard_cache(),
         config.shard_cache_capacity,
     ));
+    let cursor_control = control.clone();
     let state = Arc::new(AppState {
         engine: Arc::new(yg_verbs::Engine::with_metrics(
             ShardAccess::new(control.clone(), shards.clone()),
             metrics.verbs(),
-            config.cursor_secret,
+            Arc::new(yg_verbs::PostgresCursorStore::new(control.clone())),
         )),
         control,
         forge_registry,
@@ -313,10 +316,15 @@ async fn serve_with_metrics_registry_and_protection(
         .with_context(|| format!("binding {}", config.listen))?;
     let local_addr = listener.local_addr()?;
     let (shutdown, shutdown_requested) = oneshot::channel::<config::ServerShutdown>();
+    let cursor_sweep = tokio::spawn(sweep_expired_cursors(cursor_control));
     let handle = tokio::spawn(async move {
         let result = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
+                // A dropped sender is a shutdown request too. Cursor
+                // maintenance is its own task, stopped when the API
+                // starts draining, so it can never end the server.
                 let _ = shutdown_requested.await;
+                cursor_sweep.abort();
             })
             .await;
         if let Err(e) = &result {
@@ -330,6 +338,23 @@ async fn serve_with_metrics_registry_and_protection(
         handle,
         shutdown: Some(shutdown),
     })
+}
+
+const CURSOR_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
+/// Cursors are minted only by API-serving processes, so those remove
+/// the expired ones: once at start, then on an interval.
+async fn sweep_expired_cursors(control: ControlPlane) {
+    loop {
+        match control.delete_expired_cursors().await {
+            Ok(cursors) if cursors > 0 => tracing::debug!(cursors, "removed expired cursors"),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(%error, "expired-cursor sweep failed; retrying next interval")
+            }
+        }
+        tokio::time::sleep(CURSOR_SWEEP_INTERVAL).await;
+    }
 }
 
 /// Bind a worker-only Prometheus listener with the same access-policy choice

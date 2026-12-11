@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{RepoQualifier, SearchPath};
+use crate::{CursorInput, RepoQualifier, SearchPath};
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct NodeRequest {
@@ -27,7 +27,7 @@ pub struct NeighborsRequest {
     pub limit: Option<u32>,
     /// Resume where the previous page's next_cursor left off.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    pub cursor: Option<CursorInput>,
 }
 
 /// The traversal-defining half of a `neighbors` request: origin and
@@ -74,7 +74,7 @@ pub struct SearchRequest {
     pub limit: Option<u32>,
     /// Resume where the previous page's next_cursor left off.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    pub cursor: Option<CursorInput>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -97,5 +97,5 @@ pub struct HistoryRequest {
     pub limit: Option<u32>,
     /// Resume where the previous page's next_cursor left off.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<String>,
+    pub cursor: Option<CursorInput>,
 }

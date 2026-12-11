@@ -1,5 +1,5 @@
 //! The one entry point Verb consumers call (issue #57): the engine owns
-//! the whole Verb contract — cursor decode/agreement/encode, limit
+//! the whole Verb contract — cursor binding, agreement, and persistence, limit
 //! validation, Shard resolution, and the blocking-execution rule (graph
 //! segments are SQLite; opens and reads happen off the async runtime's
 //! threads) — so every transport serves identical Verbs by construction.
@@ -8,8 +8,11 @@
 //! encode the typed result or the sanitized [`VerbError`].
 
 use serde::{Deserialize, Serialize};
+use yg_control::Requester;
 
-use crate::cursor::{CursorCodec, CursorError, CursorSecret, HistoryCursor, NeighborsCursor};
+use crate::cursor::{
+    CursorHandle, CursorState, CursorStore, HistoryCursor, InvalidCursor, NeighborsCursor,
+};
 use crate::search::{RepoQualifier, SearchTarget};
 use crate::{
     AddressedResponse, AmbiguousNodeAddress, AmbiguousResolution, DEFAULT_HISTORY_LIMIT,
@@ -26,15 +29,15 @@ use crate::{
 #[derive(Debug, thiserror::Error)]
 pub enum VerbError {
     #[error(transparent)]
-    InvalidCursor(CursorError),
+    InvalidCursor(InvalidCursor),
     #[error("{0}")]
     BadRequest(String),
     #[error("{0}")]
     NotFound(String),
     #[error("no such symbol")]
     NoSuchSymbol(NoSuchSymbol),
-    #[error("{0}")]
-    Gone(String),
+    #[error("this cursor has expired; restart the request without a cursor")]
+    ExpiredCursor,
     #[error("{0}")]
     Unavailable(String),
     #[error(transparent)]
@@ -147,6 +150,9 @@ pub trait ShardResolver: Send + Sync {
 /// the server's problem (500 / 503).
 fn resolve_error(qualifier: &str, from_cursor: bool, e: ResolveError) -> VerbError {
     match e {
+        ResolveError::UnknownRepo | ResolveError::NotIndexed if from_cursor => {
+            VerbError::ExpiredCursor
+        }
         ResolveError::UnknownRepo => {
             VerbError::NotFound(format!("no indexed repository matches {qualifier:?}"))
         }
@@ -160,11 +166,7 @@ fn resolve_error(qualifier: &str, from_cursor: bool, e: ResolveError) -> VerbErr
         // unexpected server fault.
         ResolveError::RevisionMissing(e) => {
             if from_cursor {
-                VerbError::Gone(
-                    "this cursor's Shard revision is no longer available; \
-                     restart the traversal without a cursor"
-                        .to_string(),
-                )
+                VerbError::ExpiredCursor
             } else {
                 VerbError::Internal(e)
             }
@@ -175,11 +177,7 @@ fn resolve_error(qualifier: &str, from_cursor: bool, e: ResolveError) -> VerbErr
         // outdated Shard), so the client should retry, not despair.
         ResolveError::SchemaOutdated => {
             if from_cursor {
-                VerbError::Gone(
-                    "this cursor's Shard revision predates the current index schema; \
-                     restart the traversal without a cursor"
-                        .to_string(),
-                )
+                VerbError::ExpiredCursor
             } else {
                 VerbError::Unavailable(
                     "this repo's Shard predates the current index schema and is being \
@@ -212,7 +210,7 @@ fn parse_node_address(
 pub struct NeighborsResponse {
     pub nodes: Vec<NodeView>,
     pub edges: Vec<GraphEdge>,
-    pub next_cursor: Option<String>,
+    pub next_cursor: Option<CursorHandle>,
     /// Whether this page is incomplete because a cap omitted edges or discovery-time nodes;
     /// callers must OR this flag across pages.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -326,7 +324,7 @@ impl<'de> Deserialize<'de> for HistoryCommitView {
 #[serde(deny_unknown_fields)]
 pub struct HistoryResponse {
     pub commits: Vec<HistoryCommitView>,
-    pub next_cursor: Option<String>,
+    pub next_cursor: Option<CursorHandle>,
 }
 
 /// Render a unix-seconds committer date as RFC3339 UTC for display.
@@ -365,20 +363,24 @@ fn parse_since(raw: &str) -> Result<i64, String> {
 pub struct Engine<R> {
     resolver: std::sync::Arc<R>,
     metrics: crate::Metrics,
-    cursors: CursorCodec,
+    cursors: std::sync::Arc<dyn CursorStore>,
 }
 
 impl<R: ShardResolver + 'static> Engine<R> {
-    pub fn new(resolver: R, cursor_secret: CursorSecret) -> Self {
-        Self::with_metrics(resolver, crate::Metrics::unregistered(), cursor_secret)
+    pub fn new(resolver: R, cursors: std::sync::Arc<dyn CursorStore>) -> Self {
+        Self::with_metrics(resolver, crate::Metrics::unregistered(), cursors)
     }
 
     /// Build an engine using the supplied Verb latency collectors.
-    pub fn with_metrics(resolver: R, metrics: crate::Metrics, cursor_secret: CursorSecret) -> Self {
+    pub fn with_metrics(
+        resolver: R,
+        metrics: crate::Metrics,
+        cursors: std::sync::Arc<dyn CursorStore>,
+    ) -> Self {
         Self {
             resolver: std::sync::Arc::new(resolver),
             metrics,
-            cursors: CursorCodec::new(cursor_secret),
+            cursors,
         }
     }
 
@@ -416,41 +418,32 @@ impl<R: ShardResolver + 'static> Engine<R> {
     /// bounded FTS fan-out, deterministic merge, and snippet hydration.
     pub async fn search(
         &self,
+        requester: Requester,
         req: crate::SearchRequest,
     ) -> Result<crate::SearchWireResponse, VerbError> {
-        let response = crate::search::search(self.resolver.clone(), &self.cursors, req)
-            .await
-            .map(|response| response.into_wire(&self.cursors))?;
-        Ok(response)
+        crate::search::search(self.resolver.clone(), self.cursors.as_ref(), requester, req).await
     }
 
-    /// The `neighbors` Verb, end to end: cursor decode and agreement,
-    /// validation, resolve (pinned by the cursor where present), read,
-    /// cursor encode.
+    /// Resolve and read a neighbors page, using the pinned traversal on resume.
     pub async fn neighbors(
         &self,
+        requester: Requester,
         req: NeighborsRequest,
     ) -> Result<AddressedResponse<NeighborsResponse>, VerbError> {
         let timer = self.metrics.timer(crate::Verb::Neighbors);
-        let cursor = req
-            .cursor
-            .as_deref()
-            .map(|cursor| self.cursors.decode::<NeighborsCursor>(cursor))
-            .transpose()
-            .map_err(VerbError::InvalidCursor)?;
-        if let Some(cursor) = &cursor {
-            cursor
-                .agrees_with(&req.shape)
-                .map_err(VerbError::InvalidCursor)?;
+        let cursor = self
+            .cursors
+            .resume_neighbors(&requester, req.cursor)
+            .await?;
+        if cursor
+            .as_ref()
+            .is_some_and(|cursor| !cursor.agrees_with(&req.shape))
+        {
+            return Err(VerbError::ExpiredCursor);
         }
-        // The shape in force: the cursor's where present (it remembers
-        // the original request, and agrees_with just ruled out
-        // contradiction), the request's on a fresh traversal. Only the
-        // page size may vary mid-walk.
-        let shape = match cursor.as_ref() {
-            Some(cursor) => cursor.shape.clone(),
-            None => req.shape,
-        };
+        let shape = cursor
+            .as_ref()
+            .map_or(req.shape, |cursor| cursor.shape.clone());
         let direction = shape
             .direction
             .as_deref()
@@ -492,15 +485,23 @@ impl<R: ShardResolver + 'static> Engine<R> {
         })
         .await?;
 
-        let next_cursor = page.next.as_ref().map(|(after_depth, after)| {
-            self.cursors.encode(&NeighborsCursor {
+        let next_cursor = if let Some((after_depth, after)) = page.next {
+            let state = CursorState::Neighbors(NeighborsCursor {
                 repo_id: shard.repo_id,
-                rev: shard.revision.clone(),
-                shape: shape.clone(),
-                after_depth: *after_depth,
-                after: after.clone(),
-            })
-        });
+                rev: shard.revision,
+                shape,
+                after_depth,
+                after,
+            });
+            Some(
+                self.cursors
+                    .mint(&requester, state)
+                    .await
+                    .map_err(VerbError::Internal)?,
+            )
+        } else {
+            None
+        };
         let response = AddressedResponse::Resolved(NeighborsResponse {
             nodes: page.nodes,
             edges: page.edges,
@@ -512,34 +513,32 @@ impl<R: ShardResolver + 'static> Engine<R> {
         Ok(self.observed(crate::Verb::Neighbors, response))
     }
 
-    /// The `history` Verb, end to end: cursor decode and agreement,
-    /// `since` normalization, validation, resolve (pinned by the cursor
-    /// where present), read, cursor encode, date rendering.
+    /// Resolve and read a history page, using the pinned revision and filters on resume.
     pub async fn history(
         &self,
+        requester: Requester,
         req: HistoryRequest,
     ) -> Result<AddressedResponse<HistoryResponse>, VerbError> {
         let timer = self.metrics.timer(crate::Verb::History);
-        let cursor = req
-            .cursor
-            .as_deref()
-            .map(|cursor| self.cursors.decode::<HistoryCursor>(cursor))
-            .transpose()
-            .map_err(VerbError::InvalidCursor)?;
+        let cursor = self.cursors.resume_history(&requester, req.cursor).await?;
         let req_since = req
             .since
             .as_deref()
             .map(parse_since)
             .transpose()
-            .map_err(VerbError::BadRequest)?;
-        if let Some(cursor) = &cursor {
-            cursor
-                .agrees_with(&req.id, req.repo.as_ref(), req.path.as_ref(), req_since)
-                .map_err(VerbError::InvalidCursor)?;
+            .map_err(|error| {
+                if cursor.is_some() {
+                    VerbError::ExpiredCursor
+                } else {
+                    VerbError::BadRequest(error)
+                }
+            })?;
+        if cursor
+            .as_ref()
+            .is_some_and(|cursor| !cursor.agrees_with(&req, req_since))
+        {
+            return Err(VerbError::ExpiredCursor);
         }
-        // The id + since in force: the cursor's where resuming (it
-        // remembers the original, and agrees_with ruled out
-        // contradiction), the request's on a fresh history.
         let (id_str, repo, path, since) = match &cursor {
             Some(cursor) => (
                 cursor.id.clone(),
@@ -547,12 +546,7 @@ impl<R: ShardResolver + 'static> Engine<R> {
                 cursor.path.clone(),
                 cursor.since,
             ),
-            None => (
-                req.id.clone(),
-                req.repo.clone(),
-                req.path.clone(),
-                req_since,
-            ),
+            None => (req.id, req.repo, req.path, req_since),
         };
         let limit = req.limit.map_or(DEFAULT_HISTORY_LIMIT, |l| l as usize);
         if !(MIN_PAGE_LIMIT..=MAX_HISTORY_LIMIT).contains(&limit) {
@@ -584,18 +578,6 @@ impl<R: ShardResolver + 'static> Engine<R> {
             crate::history(conn, id, &options)
         })
         .await?;
-        let next_cursor = page.next.as_ref().map(|(at, sha)| {
-            self.cursors.encode(&HistoryCursor {
-                repo_id: shard.repo_id,
-                rev: shard.revision.clone(),
-                id: id_str.clone(),
-                repo: repo.clone(),
-                path: path.clone(),
-                since,
-                after_committed_at: *at,
-                after_sha: sha.clone(),
-            })
-        });
         let commits = page
             .commits
             .into_iter()
@@ -611,6 +593,26 @@ impl<R: ShardResolver + 'static> Engine<R> {
                 Ok(HistoryCommitView { date, commit })
             })
             .collect::<Result<Vec<_>, VerbError>>()?;
+        let next_cursor = if let Some((after_committed_at, after_sha)) = page.next {
+            let state = CursorState::History(HistoryCursor {
+                repo_id: shard.repo_id,
+                rev: shard.revision,
+                id: id_str,
+                repo,
+                path,
+                since,
+                after_committed_at,
+                after_sha,
+            });
+            Some(
+                self.cursors
+                    .mint(&requester, state)
+                    .await
+                    .map_err(VerbError::Internal)?,
+            )
+        } else {
+            None
+        };
         let response = AddressedResponse::Resolved(HistoryResponse {
             commits,
             next_cursor,
@@ -781,14 +783,14 @@ mod tests {
     }
 
     /// The resolver's categories map to the client statuses the Verb
-    /// contract promises: cursor-context decides expired-cursor (Gone)
+    /// contract promises: cursor-context decides expired-cursor (410)
     /// versus server fault (Internal / Unavailable).
     #[test]
     fn resolve_errors_map_by_cursor_context() {
         let missing = || ResolveError::RevisionMissing(anyhow::anyhow!("gone from storage"));
         assert!(matches!(
             resolve_error("q", true, missing()),
-            VerbError::Gone(_)
+            VerbError::ExpiredCursor
         ));
         assert!(matches!(
             resolve_error("q", false, missing()),
@@ -796,7 +798,7 @@ mod tests {
         ));
         assert!(matches!(
             resolve_error("q", true, ResolveError::SchemaOutdated),
-            VerbError::Gone(_)
+            VerbError::ExpiredCursor
         ));
         assert!(matches!(
             resolve_error("q", false, ResolveError::SchemaOutdated),

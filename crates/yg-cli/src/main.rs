@@ -10,6 +10,7 @@ mod skill;
 use anyhow::{Context, bail};
 use clap::{Parser, Subcommand};
 use output::canonical_json;
+use yg_verbs::CursorHandle;
 
 const EXIT_CODE_HELP: &str = "Exit codes:
   0  success
@@ -91,8 +92,8 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
         /// Resume where the previous page's next_cursor left off
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        cursor: Option<CursorHandle>,
         /// Emit the raw JSON response instead of the human report
         #[arg(long)]
         json: bool,
@@ -112,8 +113,8 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
         /// Resume where the previous page's next_cursor left off
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        cursor: Option<CursorHandle>,
         /// Emit the raw JSON response instead of the human report
         #[arg(long)]
         json: bool,
@@ -135,8 +136,8 @@ enum Command {
         #[arg(long)]
         limit: Option<u32>,
         /// Resume where the previous page's next_cursor left off
-        #[arg(long)]
-        cursor: Option<String>,
+        #[arg(long, allow_hyphen_values = true)]
+        cursor: Option<CursorHandle>,
         /// Emit the raw JSON response instead of the human report
         #[arg(long)]
         json: bool,
@@ -787,7 +788,7 @@ async fn neighbors(
     kinds: Vec<String>,
     depth: Option<u32>,
     limit: Option<u32>,
-    cursor: Option<String>,
+    cursor: Option<CursorHandle>,
     json: bool,
 ) -> anyhow::Result<()> {
     let response = post_verb::<yg_verbs::AddressedResponse<yg_verbs::NeighborsResponse>>(
@@ -802,7 +803,7 @@ async fn neighbors(
                 depth,
             },
             limit,
-            cursor,
+            cursor: cursor.map(Into::into),
         })?,
     )
     .await?;
@@ -865,7 +866,7 @@ async fn search(
     kinds: Vec<String>,
     repos: Vec<String>,
     limit: Option<u32>,
-    cursor: Option<String>,
+    cursor: Option<CursorHandle>,
     json: bool,
 ) -> anyhow::Result<()> {
     let response = post_verb::<yg_verbs::SearchWireResponse>(
@@ -876,7 +877,7 @@ async fn search(
             repos: (!repos.is_empty()).then_some(repos),
             mode: None,
             limit,
-            cursor,
+            cursor: cursor.map(Into::into),
         })?,
     )
     .await?;
@@ -928,7 +929,7 @@ async fn history(
     path: Option<String>,
     since: Option<String>,
     limit: Option<u32>,
-    cursor: Option<String>,
+    cursor: Option<CursorHandle>,
     json: bool,
 ) -> anyhow::Result<()> {
     let response = post_verb::<yg_verbs::AddressedResponse<yg_verbs::HistoryResponse>>(
@@ -939,7 +940,7 @@ async fn history(
             path: path.map(yg_verbs::SearchPath::new),
             since,
             limit,
-            cursor,
+            cursor: cursor.map(Into::into),
         })?,
     )
     .await?;
@@ -1794,10 +1795,6 @@ fn server_config(deploy: &deploy_config::DeployConfig) -> anyhow::Result<yg_api:
             .bootstrap_token
             .clone()
             .context("YG_BOOTSTRAP_TOKEN must be set for API-serving roles")?,
-        cursor_secret: deploy
-            .cursor_secret
-            .clone()
-            .context("YG_CURSOR_SECRET must be set for API-serving roles")?,
         shard_cache: deploy.shard_cache.clone(),
         shard_cache_capacity: deploy.shard_cache_capacity,
     })
@@ -2014,14 +2011,10 @@ where
 /// don't poll in lockstep.
 const POLL_JITTER_FRACTION: f64 = 0.2;
 
-/// Reclaim superseded Shards and retire old terminal jobs on a fixed
-/// cadence. Unlike a queue drain there is no per-item "work or not":
-/// the sweep runs every `interval`, reclaiming whatever has aged past
-/// `grace` and removing terminal job rows older than `job_retention`.
-/// A sweep that fails (a control-plane or object-storage blip) is
-/// logged and retried next interval rather than ending the process. The
-/// queue-depth gauge refresh shares this cadence so scrape frequency never
-/// drives database work. Both maintenance activities are best-effort.
+/// On a fixed cadence, reclaim superseded Shards older than `grace`,
+/// and retire terminal jobs older than `job_retention`.
+/// Each sweep is best-effort. Failures are logged and retried on the next cycle.
+/// The queue-depth gauges refresh on the same cadence.
 async fn gc_loop(
     index: &yg_index::IndexWorker,
     control: &yg_control::ControlPlane,
@@ -2297,6 +2290,16 @@ mod cli_ux_tests {
                 Cli::try_parse_from(args).is_err(),
                 "ambiguous --kind must be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn paged_verbs_accept_a_cursor_with_a_leading_hyphen() {
+        for verb in ["neighbors", "history", "search"] {
+            let cursor = "-AAAAAAAAAAAAAAAAAAAAA";
+            assert!(Cli::try_parse_from(["yg", verb, "--cursor", cursor]).is_err());
+            let args = ["yg", verb, "needle", "--cursor", cursor, "--json"];
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
         }
     }
 

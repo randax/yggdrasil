@@ -35,20 +35,17 @@ docker build --tag yggdrasil:local .
 ## First boot with Compose
 
 The `deployment` profile adds the server without changing the development
-services. Generate and retain two independent secrets before starting it:
+services. Generate and retain the bootstrap Admin token before starting it.
 
 ```sh
 export YG_BOOTSTRAP_TOKEN="$(openssl rand -hex 32)"
-export YG_CURSOR_SECRET="$(openssl rand -hex 32)"
 docker compose up -d --wait postgres rustfs
 docker compose run --rm rustfs-init
 docker compose --profile deployment up -d --no-deps --wait server
 ```
 
 `YG_BOOTSTRAP_TOKEN` is the initial Admin bearer token. Treat it like a
-password. `YG_CURSOR_SECRET` signs pagination cursors, must contain at least 32
-bytes of high-entropy material, and must remain stable across restarts. The
-server deliberately refuses to start when either variable is empty or invalid.
+password. The server requires a non-empty token to start.
 To index private repositories or run org discovery, also export
 `YG_GITHUB_TOKEN` before starting the profile — the service forwards it to
 the workers; without it only public repositories clone.
@@ -123,7 +120,7 @@ These named volumes must survive container replacement:
 
 | Volume | Contents | Required for recovery |
 |---|---|---|
-| `postgres-data` | registrations, job state, tokens, and current Shard pointers | Yes; back up consistently |
+| `postgres-data` | registrations, job state, tokens, current Shard pointers, and the `cursors` table | Yes; back up consistently |
 | `rustfs-data` | authoritative Shard objects | Yes; back up consistently with Postgres |
 | `server-git-cache` | worker cache of bare Git clones | No; speeds later syncs |
 | `server-shard-cache` | API cache of downloaded Shards | No; rebuilt from RustFS |
@@ -132,6 +129,11 @@ Compose prefixes volume names with the project name (`yggdrasil-dev` by
 default). Never run `docker compose down --volumes` against a deployment whose
 data you intend to retain. Back up Postgres and RustFS as one recovery point so
 database Shard pointers cannot outpace the stored objects.
+
+Pagination cursors expire one hour after issuance. They can resume after an API
+restart or on another API server sharing the same Postgres and Shard storage.
+API-serving processes (`api` and `all`) sweep expired rows from `cursors` every
+10 minutes. A leftover `YG_CURSOR_SECRET` environment variable is ignored.
 
 Workers repair their own mirrors in `server-git-cache`: stale git lock files
 are removed before each fetch, and a mirror git reports as damaged is

@@ -79,7 +79,6 @@ services:
       YG_S3_SECRET_KEY: yggdrasil
       YG_S3_REGION: us-east-1
       YG_BOOTSTRAP_TOKEN: "${YG_BOOTSTRAP_TOKEN:-}"
-      YG_CURSOR_SECRET: "${YG_CURSOR_SECRET:-}"
       # Forge credential for private clones and org discovery; workers
       # read it directly, and compose does not forward host env unasked.
       YG_GITHUB_TOKEN: "${YG_GITHUB_TOKEN:-}"

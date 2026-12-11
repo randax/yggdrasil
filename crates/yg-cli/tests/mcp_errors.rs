@@ -3,15 +3,23 @@
 
 mod common;
 
-use base64::Engine;
 use common::*;
 use object_store::ObjectStoreExt;
 use serde_json::json;
 
 async fn call_tool(h: &Harness, name: &str, arguments: serde_json::Value) -> serde_json::Value {
+    call_tool_as(h, TEST_TOKEN, name, arguments).await
+}
+
+async fn call_tool_as(
+    h: &Harness,
+    token: &str,
+    name: &str,
+    arguments: serde_json::Value,
+) -> serde_json::Value {
     let response = reqwest::Client::new()
         .post(format!("{}/v1/mcp", h.base))
-        .bearer_auth(TEST_TOKEN)
+        .bearer_auth(token)
         .json(&json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -65,11 +73,43 @@ async fn verb_tool_errors_preserve_not_found_gone_and_unavailable() {
     assert_tool_error(&not_found, "not_found", "no indexed repository");
 
     let id = format!("file:{}:main.go", h.qualifier());
-    let missing_revision = format!(
-        "0000000000000000000000000000000000000000-{}-v{}",
-        yg_shard::SYNTACTIC_PASS,
-        yg_shard::SCHEMA_VERSION
+    let control = control_plane(&h.db_name).await;
+    let member = yg_control::MemberName::new("alice").unwrap();
+    let token = control
+        .issue_member_token(member.clone(), None)
+        .await
+        .unwrap()
+        .token;
+    let second_token = control
+        .issue_member_token(member, None)
+        .await
+        .unwrap()
+        .token;
+    let (status, first) = verb_json(
+        post_verb(
+            &h.base,
+            &token,
+            "neighbors",
+            json!({ "id": id, "limit": 1, "edge_kinds": ["DEFINES"] }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(status, 200, "{first}");
+    let cursor = next_cursor(&first).expect("a second page exists");
+    let continuation = json!({"id": id, "cursor": cursor});
+    let resumed = call_tool_as(&h, &second_token, "neighbors", continuation.clone()).await;
+    assert_eq!(resumed["result"]["isError"], false, "{resumed}");
+    let nodes = resumed["result"]["structuredContent"]["nodes"]
+        .as_array()
+        .expect("a neighbor page contains nodes");
+    assert_eq!(nodes.len(), 1);
+    assert_ne!(
+        nodes[0], first["nodes"][0],
+        "a second token can resume the Member's REST cursor through MCP"
     );
+    let wrong_requester = call_tool(&h, "neighbors", continuation.clone()).await;
+
     let pool = sqlx::PgPool::connect(&format!("{DEV_POSTGRES}/{}", h.db_name))
         .await
         .unwrap();
@@ -77,30 +117,17 @@ async fn verb_tool_errors_preserve_not_found_gone_and_unavailable() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    let payload = json!({
-        "repo_id": repo_id,
-        "rev": missing_revision,
-        "id": id,
-        "direction": null,
-        "edge_kinds": null,
-        "depth": 1,
-        "after_depth": 1,
-        "after": id,
-    });
-    let cursor = signed_cursor(&payload);
-    let gone = call_tool(&h, "neighbors", json!({"id": id, "cursor": cursor})).await;
-    assert_tool_error(&gone, "gone", "restart the traversal");
+    sqlx::query("UPDATE shards SET state = 'reclaiming' WHERE repo_id = $1")
+        .bind(repo_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let gone = call_tool_as(&h, &second_token, "neighbors", continuation).await;
+    assert_tool_error(&gone, "gone", "restart the request without a cursor");
+    assert_eq!(wrong_requester, gone);
 
-    let unsigned = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string());
-    let invalid = call_tool(&h, "neighbors", json!({"id": id, "cursor": unsigned})).await;
+    let invalid = call_tool(&h, "neighbors", json!({"id": id, "cursor": "garbled"})).await;
     assert_tool_error(&invalid, "bad_request", "invalid cursor");
-    let message = invalid["result"]["structuredContent"]["error"]["message"]
-        .as_str()
-        .expect("typed MCP error message");
-    assert!(
-        !message.contains("restart the traversal") && !message.contains(&missing_revision),
-        "an unsigned cursor cannot probe revision existence: {invalid}"
-    );
 
     let old_revision = format!(
         "{commit}-{}-v{}",
@@ -122,7 +149,9 @@ async fn verb_tool_errors_preserve_not_found_gone_and_unavailable() {
         )
         .await
         .unwrap();
-    sqlx::query("UPDATE shards SET revision = $1, manifest_key = $2 WHERE repo_id = $3")
+    sqlx::query(
+        "UPDATE shards SET revision = $1, manifest_key = $2, state = 'published' WHERE repo_id = $3",
+    )
         .bind(&old_revision)
         .bind(&manifest_key)
         .bind(repo_id)

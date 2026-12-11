@@ -8,9 +8,10 @@
 
 use std::sync::Arc;
 
+use axum::Extension;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use yg_control::{ControlPlane, ShardState};
+use yg_control::{ControlPlane, Requester, ShardState};
 use yg_verbs::{
     PinnedShard, RepoQualifier, ResolveError, ResolvedFts, ResolvedFuzzyShard, ResolvedShard,
     SearchTarget, SearchTargetProvenance, ShardResolver, ShardRevision,
@@ -261,9 +262,10 @@ pub(crate) async fn verb_node(
 /// subgraph.
 pub(crate) async fn verb_neighbors(
     State(state): State<Arc<AppState>>,
+    Extension(requester): Extension<Requester>,
     WireJson(req): WireJson<yg_verbs::NeighborsRequest>,
 ) -> Result<Response, ApiError> {
-    let response = state.engine.neighbors(req).await?;
+    let response = state.engine.neighbors(requester, req).await?;
     Ok(Wire(response).into_response())
 }
 
@@ -272,9 +274,10 @@ pub(crate) async fn verb_neighbors(
 /// pagination.
 pub(crate) async fn verb_history(
     State(state): State<Arc<AppState>>,
+    Extension(requester): Extension<Requester>,
     WireJson(req): WireJson<yg_verbs::HistoryRequest>,
 ) -> Result<Response, ApiError> {
-    let response = state.engine.history(req).await?;
+    let response = state.engine.history(requester, req).await?;
     Ok(Wire(response).into_response())
 }
 
@@ -284,6 +287,46 @@ mod tests {
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
     use object_store::ObjectStoreExt;
+    use yg_verbs::cursor::{
+        CursorHandle, CursorInput, CursorResumeFuture, CursorState, CursorStore, CursorStoreFuture,
+        HistoryCursor, NeighborsCursor, SearchCursor,
+    };
+
+    struct UnexpectedCursorStore;
+
+    impl CursorStore for UnexpectedCursorStore {
+        fn mint<'a>(
+            &'a self,
+            _requester: &'a Requester,
+            _state: CursorState,
+        ) -> CursorStoreFuture<'a, CursorHandle> {
+            panic!("the node Verb never mints a cursor")
+        }
+
+        fn resume_neighbors<'a>(
+            &'a self,
+            _requester: &'a Requester,
+            _input: Option<CursorInput>,
+        ) -> CursorResumeFuture<'a, NeighborsCursor> {
+            panic!("the node Verb never resumes a cursor")
+        }
+
+        fn resume_history<'a>(
+            &'a self,
+            _requester: &'a Requester,
+            _input: Option<CursorInput>,
+        ) -> CursorResumeFuture<'a, HistoryCursor> {
+            panic!("the node Verb never resumes a cursor")
+        }
+
+        fn resume_search<'a>(
+            &'a self,
+            _requester: &'a Requester,
+            _input: Option<CursorInput>,
+        ) -> CursorResumeFuture<'a, SearchCursor> {
+            panic!("the node Verb never resumes a cursor")
+        }
+    }
 
     const TEST_REPO_ID: i64 = 45;
     const TEST_QUALIFIER: &str = "github.com/acme/widgets";
@@ -462,8 +505,7 @@ mod tests {
                 graph_calls: graph_calls.clone(),
                 graph_revision: Arc::new(std::sync::Mutex::new(None)),
             },
-            yg_verbs::CursorSecret::new(b"api-verbs-test-secret-at-least-32-bytes".to_vec())
-                .expect("test secret"),
+            Arc::new(UnexpectedCursorStore),
         );
         let result = engine
             .node(yg_verbs::NodeRequest {
@@ -583,8 +625,7 @@ mod tests {
                 graph_calls: graph_calls.clone(),
                 graph_revision: graph_revision.clone(),
             },
-            yg_verbs::CursorSecret::new(b"api-verbs-test-secret-at-least-32-bytes".to_vec())
-                .expect("test secret"),
+            Arc::new(UnexpectedCursorStore),
         );
 
         let response = tokio::time::timeout(

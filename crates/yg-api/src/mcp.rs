@@ -4,11 +4,12 @@
 
 use std::sync::Arc;
 
-use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use serde::{Deserialize, Serialize};
+use yg_control::Requester;
 
 use crate::AppState;
 use crate::error::error_json;
@@ -17,6 +18,7 @@ use crate::wire::{self, Wire};
 
 pub(crate) async fn mcp(
     State(state): State<Arc<AppState>>,
+    Extension(requester): Extension<Requester>,
     headers: HeaderMap,
     input: Result<Json<serde_json::Value>, axum::extract::rejection::JsonRejection>,
 ) -> Response {
@@ -53,7 +55,9 @@ pub(crate) async fn mcp(
             }
             let mut responses = Vec::new();
             for message in messages {
-                if let Some(response) = handle_mcp_message(state.clone(), message).await {
+                if let Some(response) =
+                    handle_mcp_message(state.clone(), requester.clone(), message).await
+                {
                     responses.push(response);
                 }
             }
@@ -63,7 +67,7 @@ pub(crate) async fn mcp(
                 Wire(serde_json::Value::Array(responses)).into_response()
             }
         }
-        message => match handle_mcp_message(state, message).await {
+        message => match handle_mcp_message(state, requester, message).await {
             Some(response) => Wire(response).into_response(),
             None => StatusCode::ACCEPTED.into_response(),
         },
@@ -95,6 +99,7 @@ fn mcp_origin_allowed(headers: &HeaderMap) -> bool {
 
 async fn handle_mcp_message(
     state: Arc<AppState>,
+    requester: Requester,
     message: serde_json::Value,
 ) -> Option<serde_json::Value> {
     let Some(object) = message.as_object() else {
@@ -145,7 +150,7 @@ async fn handle_mcp_message(
             Ok(tools) => jsonrpc_success(id, serde_json::json!({"tools": tools})),
             Err((code, message)) => jsonrpc_error(id, code, message),
         },
-        "tools/call" => match mcp_call_tool(state, params).await {
+        "tools/call" => match mcp_call_tool(state, requester, params).await {
             Ok(result) => jsonrpc_success(id, result),
             Err((code, message)) => jsonrpc_error(id, code, message),
         },
@@ -238,6 +243,7 @@ fn mcp_tools() -> Result<Vec<serde_json::Value>, (i64, String)> {
 
 async fn mcp_call_tool(
     state: Arc<AppState>,
+    requester: Requester,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, (i64, String)> {
     let name = params
@@ -253,7 +259,7 @@ async fn mcp_call_tool(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
-    let result = call_verb_tool(state, name, arguments).await?;
+    let result = call_verb_tool(state, requester, name, arguments).await?;
     Ok(match result {
         Ok(body) => mcp_tool_result(body, false),
         Err(error) => mcp_tool_result(serde_json::json!({"error": error}), true),
@@ -271,6 +277,7 @@ fn mcp_tool_result(structured: serde_json::Value, is_error: bool) -> serde_json:
 
 async fn call_verb_tool(
     state: Arc<AppState>,
+    requester: Requester,
     name: &str,
     arguments: serde_json::Value,
 ) -> Result<Result<serde_json::Value, McpVerbError>, (i64, String)> {
@@ -283,16 +290,16 @@ async fn call_verb_tool(
         }
         yg_verbs::Verb::Neighbors => {
             let req = decode_tool_args(arguments)?;
-            encode_verb_result(state.engine.neighbors(req).await)
+            encode_verb_result(state.engine.neighbors(requester, req).await)
         }
         yg_verbs::Verb::Search => {
             let req = decode_tool_args(arguments)?;
-            let response = state.search(req).await;
+            let response = state.search(requester, req).await;
             encode_verb_result(response)
         }
         yg_verbs::Verb::History => {
             let req = decode_tool_args(arguments)?;
-            encode_verb_result(state.engine.history(req).await)
+            encode_verb_result(state.engine.history(requester, req).await)
         }
     }
 }
@@ -352,7 +359,7 @@ impl From<yg_verbs::VerbError> for McpVerbError {
                 "no such symbol".to_string(),
                 Some(detail),
             ),
-            yg_verbs::VerbError::Gone(message) => (McpVerbErrorKind::Gone, message, None),
+            yg_verbs::VerbError::ExpiredCursor => (McpVerbErrorKind::Gone, error.to_string(), None),
             yg_verbs::VerbError::Unavailable(message) => {
                 (McpVerbErrorKind::Unavailable, message, None)
             }

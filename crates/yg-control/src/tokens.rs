@@ -146,6 +146,7 @@ pub struct MemberTokenSummary {
 
 pub struct AuthenticatedMemberToken {
     pub id: MemberTokenId,
+    pub member: MemberName,
 }
 
 pub struct IssuedMemberToken {
@@ -238,24 +239,24 @@ impl ControlPlane {
         token: &str,
     ) -> anyhow::Result<Option<AuthenticatedMemberToken>> {
         let token_hash = hash_member_token(token);
-        let touched: Option<(String,)> = sqlx::query_as(
+        let touched: Option<(String, String)> = sqlx::query_as(
             "UPDATE member_tokens
              SET last_used_at = now()
              WHERE token_hash = $1
                AND revoked_at IS NULL
                AND (expires_at IS NULL OR expires_at > now())
                AND (last_used_at IS NULL OR last_used_at < now() - make_interval(secs => 60))
-             RETURNING id",
+             RETURNING id, member",
         )
         .bind(&token_hash)
         .fetch_optional(&self.pool)
         .await?;
 
-        let id = if let Some((id,)) = touched {
-            Some(id)
+        let token = if touched.is_some() {
+            touched
         } else {
             sqlx::query_as(
-                "SELECT id FROM member_tokens
+                "SELECT id, member FROM member_tokens
                  WHERE token_hash = $1
                    AND revoked_at IS NULL
                    AND (expires_at IS NULL OR expires_at > now())",
@@ -263,12 +264,15 @@ impl ControlPlane {
             .bind(token_hash)
             .fetch_optional(&self.pool)
             .await?
-            .map(|(id,)| id)
         };
-        id.map(MemberTokenId::new)
+        token
+            .map(|(id, member)| {
+                Ok(AuthenticatedMemberToken {
+                    id: MemberTokenId::new(id)?,
+                    member: MemberName::new(member)?,
+                })
+            })
             .transpose()
-            .map(|token| token.map(|id| AuthenticatedMemberToken { id }))
-            .map_err(Into::into)
     }
 
     /// List every member token without exposing its bearer material. Revoked

@@ -215,10 +215,8 @@ mod tests {
             .expect("runtime")
             .block_on(super::super::search(
                 resolver.clone(),
-                &crate::cursor::CursorCodec::new(
-                    crate::CursorSecret::new(b"hydrate-test-secret-at-least-32-bytes".to_vec())
-                        .expect("test secret is non-empty"),
-                ),
+                &crate::cursor::MemoryCursorStore::default(),
+                yg_control::Requester::BootstrapAdmin,
                 SearchRequest {
                     query: Some("rate limit".to_string()),
                     kinds: None,

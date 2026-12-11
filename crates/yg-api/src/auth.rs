@@ -22,6 +22,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use yg_control::Requester;
 
 use crate::AppState;
 use crate::MetricsServerState;
@@ -367,19 +368,9 @@ fn is_bootstrap_token(presented: &str, expected: &str) -> bool {
     presented.as_bytes().ct_eq(expected.as_bytes()).into()
 }
 
-/// What a bearer token is scoped to, decided once by [`authenticate`] and
-/// carried in request extensions. Authorization itself lives in the route
-/// table: admin routes check for [`TokenScope::Admin`] via [`require_admin`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum TokenScope {
-    Admin,
-    Member,
-}
-
 /// Every route behind the auth layer requires a bearer token. The
 /// bootstrap token is Admin-scoped; a stored member token is
-/// Member-scoped. This middleware only authenticates and records the
-/// scope — which routes a scope may reach is the router's shape.
+/// Member-scoped. The authenticated requester travels in request extensions.
 pub(crate) async fn authenticate(
     State(state): State<Arc<AppState>>,
     mut req: Request,
@@ -389,8 +380,8 @@ pub(crate) async fn authenticate(
         return error_json(StatusCode::UNAUTHORIZED, "missing or invalid bearer token");
     };
 
-    let (scope, rate_limit_key) = if is_bootstrap_token(presented, &state.bootstrap_token) {
-        (TokenScope::Admin, TokenRateLimitKey::Bootstrap)
+    let (requester, rate_limit_key) = if is_bootstrap_token(presented, &state.bootstrap_token) {
+        (Requester::BootstrapAdmin, TokenRateLimitKey::Bootstrap)
     } else {
         match lookup_member_with_guard(&state.auth_failure_limiter, presented, || {
             state.control.authenticate_member_token(presented)
@@ -399,7 +390,7 @@ pub(crate) async fn authenticate(
         {
             Err(retry_after) => return auth_failure_rate_limited(retry_after),
             Ok(GuardedMemberLookup::Authenticated(authenticated)) => (
-                TokenScope::Member,
+                Requester::Member(authenticated.member),
                 TokenRateLimitKey::Member(MemberRateLimitKey::new(&authenticated.id)),
             ),
             Ok(GuardedMemberLookup::Rejected) => {
@@ -412,11 +403,12 @@ pub(crate) async fn authenticate(
     };
     // Metrics scrapes are separately Admin-gated and must not consume the
     // bootstrap token's ordinary API request budget.
-    let is_admin_metrics_scrape = req.uri().path() == "/metrics" && scope == TokenScope::Admin;
+    let is_admin_metrics_scrape =
+        req.uri().path() == "/metrics" && requester == Requester::BootstrapAdmin;
     if !is_admin_metrics_scrape && let Err(retry_after) = state.rate_limiter.check(rate_limit_key) {
         return rate_limited(retry_after);
     }
-    req.extensions_mut().insert(scope);
+    req.extensions_mut().insert(requester);
     next.run(req).await
 }
 
@@ -439,8 +431,8 @@ pub(crate) async fn authenticate_metrics_admin(
 /// The admin router's gate: any authenticated caller reaches it, only an
 /// Admin token passes.
 pub(crate) async fn require_admin(req: Request, next: Next) -> Response {
-    match req.extensions().get::<TokenScope>() {
-        Some(TokenScope::Admin) => next.run(req).await,
+    match req.extensions().get::<Requester>() {
+        Some(Requester::BootstrapAdmin) => next.run(req).await,
         _ => error_json(
             StatusCode::FORBIDDEN,
             "this operation requires an Admin token; member tokens may call \
