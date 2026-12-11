@@ -132,18 +132,16 @@ async fn assert_moved_blob(h: &Harness) {
     assert_scoped_call(h, path, "new/helper.go").await;
 }
 
-/// A search answer's hits with equal-score ties ordered by id. Two
-/// separately built full-text indexes of the same tree break such ties
-/// differently until `search` orders by id itself (#173).
-fn ranked_hits(mut answer: serde_json::Value) -> Vec<serde_json::Value> {
+/// What a search answer found, without how it ranked: hits by id, scores
+/// dropped. Two separately built full-text indexes of the same tree
+/// score a document differently in the last float digit, which also
+/// reorders near-ties; the cache must not change what is found.
+fn found_hits(mut answer: serde_json::Value) -> Vec<serde_json::Value> {
     let mut hits = std::mem::take(answer["hits"].as_array_mut().unwrap());
-    hits.sort_by(|a, b| {
-        let score = |hit: &serde_json::Value| hit["score"].as_f64().unwrap();
-        let id = |hit: &serde_json::Value| hit["id"].as_str().unwrap().to_owned();
-        score(b)
-            .total_cmp(&score(a))
-            .then_with(|| id(a).cmp(&id(b)))
-    });
+    for hit in &mut hits {
+        hit.as_object_mut().unwrap().remove("score");
+    }
+    hits.sort_by_key(|hit| hit["id"].as_str().unwrap().to_owned());
     hits
 }
 
@@ -179,8 +177,8 @@ async fn compare_with_cold(warm: &Harness) {
         assert!(!expected["hits"].as_array().unwrap().is_empty(), "{query}");
         assert!(expected["next_cursor"].is_null(), "{expected}");
         assert_eq!(
-            ranked_hits(warm.verb_ok("search", request).await),
-            ranked_hits(expected),
+            found_hits(warm.verb_ok("search", request).await),
+            found_hits(expected),
             "search differs for {query}"
         );
     }
