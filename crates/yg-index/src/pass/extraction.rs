@@ -1,4 +1,4 @@
-//! Path-independent per-file facts and their single materialisation boundary.
+//! Path-independent per-file facts, and their binding to a file for resolution.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ops::Deref;
@@ -12,40 +12,25 @@ use super::file_dir;
 /// resolve, every site it cites — and nothing else. The parse tree and
 /// source are gone by the time this exists.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoFacts<I = LocalSymbol, P = Position> {
+pub(crate) struct GoFacts {
     /// Imports in declaration order.
-    pub(crate) imports: Vec<GoImport<P>>,
+    pub(crate) imports: Vec<GoImport>,
     /// Call sites in document order.
-    pub(crate) calls: Vec<GoCall<I, P>>,
+    pub(crate) calls: Vec<GoCall>,
     /// Embedded-type references in document order.
-    pub(crate) embeds: Vec<GoEmbed<I, P>>,
+    pub(crate) embeds: Vec<GoEmbed>,
     /// Declared functions, `(bare name, symbol id)`, declaration order.
-    pub(crate) functions: Vec<(String, I)>,
+    pub(crate) functions: Vec<(String, LocalSymbol)>,
     /// Declared methods, declaration order.
-    pub(crate) methods: Vec<GoMethod<I>>,
+    pub(crate) methods: Vec<GoMethod>,
     /// Declared types, declaration order.
-    pub(crate) types: Vec<GoType<I>>,
+    pub(crate) types: Vec<GoType>,
     /// Whether the file has a dot import (`import . "…"`), which brings
     /// another package's names into this file's scope unqualified. When
     /// set, an unqualified name with no same-package declaration may be
     /// the dot-imported package's, so repo-wide fallback resolution is
     /// suppressed rather than guessing a far-off same-named repo symbol.
     pub(crate) has_dot_import: bool,
-}
-
-impl<I, P> GoFacts<I, P> {
-    /// The same facts with every symbol reference and position rewritten.
-    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> GoFacts<J, Q> {
-        GoFacts {
-            imports: self.imports.into_iter().map(|i| i.map(site)).collect(),
-            calls: self.calls.into_iter().map(|c| c.map(id, site)).collect(),
-            embeds: self.embeds.into_iter().map(|e| e.map(id, site)).collect(),
-            functions: map_declarations(self.functions, id),
-            methods: self.methods.into_iter().map(|m| m.map(id)).collect(),
-            types: self.types.into_iter().map(|t| t.map(id)).collect(),
-            has_dot_import: self.has_dot_import,
-        }
-    }
 }
 
 impl GoFacts {
@@ -63,81 +48,39 @@ impl GoFacts {
     }
 }
 
-fn map_declarations<I, J>(
-    declarations: Vec<(String, I)>,
-    id: &impl Fn(I) -> J,
-) -> Vec<(String, J)> {
-    declarations
-        .into_iter()
-        .map(|(name, symbol)| (name, id(symbol)))
-        .collect()
-}
-
 /// One import spec: the path it names, where it sits, and the name call
 /// sites qualify with — None for blank (`_`) and dot (`.`) imports,
 /// which are witnessed imports like any other but introduce no
 /// qualifying name.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoImport<P = Position> {
+pub(crate) struct GoImport {
     pub(crate) local_name: Option<String>,
     pub(crate) path: String,
-    pub(crate) location: P,
+    pub(crate) location: Position,
     /// A dot import (`import . "…"`): no qualifying name, but it does
     /// pull the package's exported names into unqualified scope.
     pub(crate) dot: bool,
 }
 
-impl<P> GoImport<P> {
-    fn map<Q>(self, site: &impl Fn(P) -> Q) -> GoImport<Q> {
-        GoImport {
-            local_name: self.local_name,
-            path: self.path,
-            location: site(self.location),
-            dot: self.dot,
-        }
-    }
-}
-
 /// One call site, attributed to its enclosing declared symbol.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoCall<I = LocalSymbol, P = Position> {
-    pub(crate) caller_id: I,
+pub(crate) struct GoCall {
+    pub(crate) caller_id: LocalSymbol,
     pub(crate) callee: GoReference,
-    pub(crate) location: P,
-}
-
-impl<I, P> GoCall<I, P> {
-    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> GoCall<J, Q> {
-        GoCall {
-            caller_id: id(self.caller_id),
-            callee: self.callee,
-            location: site(self.location),
-        }
-    }
+    pub(crate) location: Position,
 }
 
 /// One embedded type inside a struct or interface declaration.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoEmbed<I = LocalSymbol, P = Position> {
-    pub(crate) subject_id: I,
+pub(crate) struct GoEmbed {
+    pub(crate) subject_id: LocalSymbol,
     /// Whether the embedding type is an interface. An interface embeds
     /// only interfaces, so when this is set a target that resolves to a
     /// concrete repo type is a generic constraint (`interface { MyInt }`),
     /// not an embedding, and yields no EXTENDS edge.
     pub(crate) subject_is_interface: bool,
     pub(crate) reference: GoReference,
-    pub(crate) location: P,
-}
-
-impl<I, P> GoEmbed<I, P> {
-    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> GoEmbed<J, Q> {
-        GoEmbed {
-            subject_id: id(self.subject_id),
-            subject_is_interface: self.subject_is_interface,
-            reference: self.reference,
-            location: site(self.location),
-        }
-    }
+    pub(crate) location: Position,
 }
 
 /// A name reference, classified at parse time against its spelling and
@@ -160,61 +103,29 @@ pub(crate) enum GoReference {
 /// unreadable (mid-edit code): such a method still answers method-call
 /// resolution by name, but cannot join a type's method set.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoMethod<I = LocalSymbol> {
+pub(crate) struct GoMethod {
     pub(crate) receiver: Option<String>,
     pub(crate) name: String,
-    pub(crate) id: I,
-}
-
-impl<I> GoMethod<I> {
-    fn map<J>(self, id: &impl Fn(I) -> J) -> GoMethod<J> {
-        GoMethod {
-            receiver: self.receiver,
-            name: self.name,
-            id: id(self.id),
-        }
-    }
+    pub(crate) id: LocalSymbol,
 }
 
 /// One declared type. `interface` describes an interface's method set;
 /// None marks a concrete type.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoType<I = LocalSymbol> {
+pub(crate) struct GoType {
     pub(crate) name: String,
-    pub(crate) id: I,
+    pub(crate) id: LocalSymbol,
     pub(crate) interface: Option<InterfaceShape>,
-}
-
-impl<I> GoType<I> {
-    fn map<J>(self, id: &impl Fn(I) -> J) -> GoType<J> {
-        GoType {
-            name: self.name,
-            id: id(self.id),
-            interface: self.interface,
-        }
-    }
 }
 
 /// Minimal facts for syntactic language packs whose M0 contract is
 /// Symbols, DEFINES, package IMPORTS, and name-based CALLS.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SimpleFacts<I = LocalSymbol, P = Position> {
+pub(crate) struct SimpleFacts {
     pub(crate) language: SimpleLanguageTag,
-    pub(crate) imports: Vec<SimpleImport<P>>,
-    pub(crate) calls: Vec<SimpleCall<I, P>>,
-    pub(crate) declarations: Vec<(String, I)>,
-}
-
-impl<I, P> SimpleFacts<I, P> {
-    /// The same facts with every symbol reference and position rewritten.
-    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> SimpleFacts<J, Q> {
-        SimpleFacts {
-            language: self.language,
-            imports: self.imports.into_iter().map(|i| i.map(site)).collect(),
-            calls: self.calls.into_iter().map(|c| c.map(id, site)).collect(),
-            declarations: map_declarations(self.declarations, id),
-        }
-    }
+    pub(crate) imports: Vec<SimpleImport>,
+    pub(crate) calls: Vec<SimpleCall>,
+    pub(crate) declarations: Vec<(String, LocalSymbol)>,
 }
 
 impl SimpleFacts {
@@ -237,35 +148,16 @@ pub(crate) enum SimpleLanguageTag {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SimpleImport<P = Position> {
+pub(crate) struct SimpleImport {
     pub(crate) path: String,
-    pub(crate) location: P,
-}
-
-impl<P> SimpleImport<P> {
-    fn map<Q>(self, site: &impl Fn(P) -> Q) -> SimpleImport<Q> {
-        SimpleImport {
-            path: self.path,
-            location: site(self.location),
-        }
-    }
+    pub(crate) location: Position,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SimpleCall<I = LocalSymbol, P = Position> {
-    pub(crate) caller_id: I,
+pub(crate) struct SimpleCall {
+    pub(crate) caller_id: LocalSymbol,
     pub(crate) callee: String,
-    pub(crate) location: P,
-}
-
-impl<I, P> SimpleCall<I, P> {
-    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> SimpleCall<J, Q> {
-        SimpleCall {
-            caller_id: id(self.caller_id),
-            callee: self.callee,
-            location: site(self.location),
-        }
-    }
+    pub(crate) location: Position,
 }
 
 pub(crate) struct SimpleExtractionCtx<'a, 'b> {
@@ -407,12 +299,41 @@ impl LocalFacts {
     }
 }
 
-/// Bind the same fact structures to their concrete file for resolution.
-/// Only materialisation introduces global ids and string locations.
+/// One file's facts bound to where the file sits in the checkout: the
+/// context that turns a [`LocalSymbol`] into a symbol id and a
+/// [`Position`] into the site string an edge cites. The facts themselves
+/// stay exactly as extracted.
 pub(crate) struct FileFacts<F> {
     pub(crate) file_id: String,
     pub(crate) dir: String,
+    path: String,
+    /// The minted symbol ids, indexed by [`LocalSymbol`].
+    symbol_ids: Vec<String>,
     facts: F,
+}
+
+impl<F> FileFacts<F> {
+    fn bind(path: &str, file_id: &str, symbol_ids: Vec<String>, facts: F) -> Self {
+        Self {
+            file_id: file_id.to_string(),
+            dir: file_dir(path).to_string(),
+            path: path.to_string(),
+            symbol_ids,
+            facts,
+        }
+    }
+
+    /// The id of one of this file's own declarations. In range by
+    /// construction: `Symbols::declare` mints only indices of its own
+    /// list, and deserialization rejects any other.
+    pub(crate) fn id(&self, symbol: LocalSymbol) -> &str {
+        &self.symbol_ids[symbol.0 as usize]
+    }
+
+    /// Where in this file an edge was witnessed, as edges cite it.
+    pub(crate) fn site(&self, position: &Position) -> String {
+        format!("{}:{}:{}", self.path, position.line, position.column)
+    }
 }
 
 impl<F> Deref for FileFacts<F> {
@@ -423,8 +344,8 @@ impl<F> Deref for FileFacts<F> {
     }
 }
 
-pub(crate) type GoFileFacts = FileFacts<GoFacts<String, String>>;
-pub(crate) type SimpleFileFacts = FileFacts<SimpleFacts<String, String>>;
+pub(crate) type GoFileFacts = FileFacts<GoFacts>;
+pub(crate) type SimpleFileFacts = FileFacts<SimpleFacts>;
 
 pub(super) enum ExtractedFacts {
     Go(GoFileFacts),
@@ -440,8 +361,7 @@ impl FileExtraction {
     }
 
     /// Bind the extraction to its file: mint a Symbol node and DEFINES
-    /// edge per declaration, and rewrite every local reference and
-    /// position into the global ids and site strings resolution cites.
+    /// edge per declaration, and keep the ids for resolution to look up.
     pub(super) fn materialise(
         self,
         path: &str,
@@ -462,31 +382,13 @@ impl FileExtraction {
             symbol_ids.push(node.id.clone());
             graph.nodes.push(node);
         }
-        // In range by construction: `Symbols::declare` mints only indices
-        // of its own list, and deserialization rejects any other.
-        let id = |symbol: LocalSymbol| symbol_ids[symbol.0 as usize].clone();
-        let site = |position: Position| format!("{path}:{}:{}", position.line, position.column);
-        let bind = Binding { file_id, path };
         match self.facts {
-            LocalFacts::Go(facts) => ExtractedFacts::Go(bind.to_file(facts.map(&id, &site))),
-            LocalFacts::Simple(facts) => {
-                ExtractedFacts::Simple(bind.to_file(facts.map(&id, &site)))
+            LocalFacts::Go(facts) => {
+                ExtractedFacts::Go(FileFacts::bind(path, file_id, symbol_ids, facts))
             }
-        }
-    }
-}
-
-struct Binding<'a> {
-    file_id: &'a str,
-    path: &'a str,
-}
-
-impl Binding<'_> {
-    fn to_file<F>(&self, facts: F) -> FileFacts<F> {
-        FileFacts {
-            file_id: self.file_id.to_string(),
-            dir: file_dir(self.path).to_string(),
-            facts,
+            LocalFacts::Simple(facts) => {
+                ExtractedFacts::Simple(FileFacts::bind(path, file_id, symbol_ids, facts))
+            }
         }
     }
 }

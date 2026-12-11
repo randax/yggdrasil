@@ -27,3 +27,6 @@ yg-index = { version = "0.1.0", path = "../yg-index" }
 yg-shard = { version = "0.1.0", path = "../yg-shard" }
 yg-sync = { version = "0.1.0", path = "../yg-sync" }
 yg-verbs = { version = "0.1.0", path = "../yg-verbs" }
+
+[dev-dependencies]
+yg-oid = { path = "../yg-oid" }

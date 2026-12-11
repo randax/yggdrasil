@@ -96,7 +96,7 @@ impl ShardState {
 pub struct ShardRecord<'a> {
     pub revision: &'a str,
     pub manifest_key: &'a str,
-    pub commit_sha: &'a str,
+    pub commit_sha: &'a ObjectId,
     /// `syntactic` | `precise` (ADR 0002).
     pub provenance_level: &'a str,
     pub node_count: i64,

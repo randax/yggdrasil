@@ -11,13 +11,14 @@ mod locator;
 mod metrics;
 mod rate;
 mod shutdown;
+#[cfg(test)]
+mod test_git;
 mod tree_blobs;
 mod worker;
 
 pub use git::{
-    GitFetcher, GitVersion, GitVersionError, IntegrityCheck, MirrorGuard, MirrorSource, SyncKind,
-    SyncResult, forge_token, local_git_command, lock_mirror, mark_mirror_for_rebuild,
-    mark_mirror_if_damaged, mirror_is_damaged, mirror_needs_rebuild, mirror_path,
+    GitFetcher, GitVersion, MirrorGuard, MirrorSource, SyncKind, SyncResult, forge_token,
+    local_git_command, lock_mirror, mark_mirror_for_rebuild, mirror_needs_rebuild, mirror_path,
     remote_head_commit, require_supported_git,
 };
 pub use leased_run::{ControlQueue, JobQueue, LeasedWork, OutcomeTimer, run_leased_job};

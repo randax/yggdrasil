@@ -488,7 +488,7 @@ async fn a_published_manifest_describing_a_different_commit_fails_closed() {
         .fetch_one(&h.pool().await)
         .await
         .unwrap();
-    let revision = yg_shard::syntactic_revision(&head);
+    let revision = yg_shard::syntactic_revision(&common::oid(&head));
     let bogus = serde_json::json!({
         "schema_version": yg_shard::SCHEMA_VERSION,
         "commit": "deadbeef00000000000000000000000000000000",
@@ -543,7 +543,7 @@ async fn a_published_manifest_missing_its_graph_segment_fails_closed() {
         .fetch_one(&h.pool().await)
         .await
         .unwrap();
-    let revision = yg_shard::syntactic_revision(&head);
+    let revision = yg_shard::syntactic_revision(&common::oid(&head));
     let bogus = serde_json::json!({
         "schema_version": yg_shard::SCHEMA_VERSION,
         "commit": head,

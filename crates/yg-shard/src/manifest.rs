@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use yg_oid::ObjectId;
 
 use crate::fts::FTS_SEGMENT_FILE;
 use crate::graph::SYNTACTIC_PASS;
@@ -44,7 +45,7 @@ pub const SCHEMA_VERSION: u32 = 7;
 pub struct Manifest {
     pub schema_version: u32,
     /// The commit this Shard indexes.
-    pub commit: String,
+    pub commit: ObjectId,
     /// Indexing pass that produced it: `syntactic` (M0) or `precise` (M1).
     pub pass: String,
     pub counts: Counts,
@@ -67,7 +68,7 @@ pub struct Segment {
 /// The revision id the syntactic pass publishes for a commit.
 /// Deterministic on purpose: re-indexing the same commit derives the same
 /// revision, which is what makes re-indexing idempotent.
-pub fn syntactic_revision(commit: &str) -> String {
+pub fn syntactic_revision(commit: &ObjectId) -> String {
     format!("{commit}{}", syntactic_revision_suffix())
 }
 

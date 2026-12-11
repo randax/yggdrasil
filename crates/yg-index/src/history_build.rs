@@ -8,10 +8,11 @@ use yg_control::{ControlPlane, LeasedIndex};
 use yg_oid::ObjectId;
 use yg_shard::{Graph, HistoryFacts, HistoryFactsId};
 
+use crate::Metrics;
 use crate::history::{
     graph_from_facts, is_ancestor, is_complete_mirror, merge_facts, walk_history,
 };
-use crate::{Metrics, WalkMode};
+use crate::metrics::WalkMode;
 
 pub(crate) struct HistoryBuild {
     pub graph: Graph,

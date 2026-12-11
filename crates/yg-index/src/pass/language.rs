@@ -13,12 +13,8 @@ type Extractor = for<'tree> fn(tree_sitter::Node<'tree>, &[u8]) -> FileExtractio
 /// A language's complete syntactic-pass registration. Adding support for a
 /// grammar means adding one entry here and its extractor function.
 pub(super) struct LanguagePack {
-    id: LanguagePackId,
+    pub(super) id: LanguagePackId,
     pub(super) extractor_version: u32,
-    #[cfg(test)]
-    pub(super) version_corpus: &'static [u8],
-    #[cfg(test)]
-    pub(super) expected_extraction_digest: &'static str,
     extensions: &'static [&'static str],
     grammar: Grammar,
     extractor: Extractor,
@@ -88,10 +84,6 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         grammar_name: "Go",
         id: LanguagePackId::Go,
         extractor_version: 1,
-        #[cfg(test)]
-        version_corpus: include_bytes!("corpus/go.txt"),
-        #[cfg(test)]
-        expected_extraction_digest: "422cb484c6c7a988a4f72fbd880391628262279653aaaab44269392ee0d0faf6",
     },
     LanguagePack {
         extensions: &[".ts", ".mts", ".cts"],
@@ -100,10 +92,6 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         grammar_name: "TypeScript",
         id: LanguagePackId::TypeScript,
         extractor_version: 1,
-        #[cfg(test)]
-        version_corpus: include_bytes!("corpus/typescript.txt"),
-        #[cfg(test)]
-        expected_extraction_digest: "c303b6c418b664881b8ce74b35d22a8c71c371afeac92275df2dc94051577aa1",
     },
     LanguagePack {
         extensions: &[".tsx", ".jsx"],
@@ -112,10 +100,6 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         grammar_name: "TSX",
         id: LanguagePackId::Tsx,
         extractor_version: 1,
-        #[cfg(test)]
-        version_corpus: include_bytes!("corpus/tsx.txt"),
-        #[cfg(test)]
-        expected_extraction_digest: "2e0a217923bf71edbaef981f0d07207bf7ff05a6c737934ebb3be8a46f77c78b",
     },
     LanguagePack {
         extensions: &[".js", ".mjs", ".cjs"],
@@ -124,10 +108,6 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         grammar_name: "JavaScript",
         id: LanguagePackId::JavaScript,
         extractor_version: 1,
-        #[cfg(test)]
-        version_corpus: include_bytes!("corpus/javascript.txt"),
-        #[cfg(test)]
-        expected_extraction_digest: "1c57d28a9d674a62e323d21fc682618b07db5162cd3e2e0025654c7e6d18d241",
     },
     LanguagePack {
         extensions: &[".py"],
@@ -136,10 +116,6 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         grammar_name: "Python",
         id: LanguagePackId::Python,
         extractor_version: 1,
-        #[cfg(test)]
-        version_corpus: include_bytes!("corpus/python.txt"),
-        #[cfg(test)]
-        expected_extraction_digest: "82143779bd9876f27aaacbd4cae6ba26dbdd91fa1b59208ff8d2173bcd3f8bb2",
     },
     LanguagePack {
         extensions: &[".rs"],
@@ -148,10 +124,6 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         grammar_name: "Rust",
         id: LanguagePackId::Rust,
         extractor_version: 1,
-        #[cfg(test)]
-        version_corpus: include_bytes!("corpus/rust.txt"),
-        #[cfg(test)]
-        expected_extraction_digest: "5997a0946da900af74c10b1d2038583e031015c3ca42c7feb7a476252a128a16",
     },
     LanguagePack {
         extensions: &[".java"],
@@ -160,9 +132,5 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         grammar_name: "Java",
         id: LanguagePackId::Java,
         extractor_version: 1,
-        #[cfg(test)]
-        version_corpus: include_bytes!("corpus/java.txt"),
-        #[cfg(test)]
-        expected_extraction_digest: "6aea34a8e420b088ea2b09b0a0672df2a05de95deecf535bf6b863cb5189f6b4",
     },
 ];

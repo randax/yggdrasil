@@ -110,7 +110,7 @@ impl ControlPlane {
         .bind(job.repo_id)
         .bind(shard.revision)
         .bind(shard.manifest_key)
-        .bind(shard.commit_sha)
+        .bind(shard.commit_sha.as_str())
         .bind(shard.provenance_level)
         .bind(shard.node_count)
         .bind(shard.edge_count)

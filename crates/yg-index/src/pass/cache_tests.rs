@@ -1,9 +1,10 @@
 use std::path::Path;
 
-use yg_shard::{EdgeKind, Graph, SearchDoc};
+use yg_shard::EdgeKind;
 
-use super::{LANGUAGE_PACKS, parse, resolve, syntactic_pass};
-use crate::extraction_cache::DirectoryCache;
+use super::test_support::{assert_docs_equal, cached_pass};
+use super::{LANGUAGE_PACKS, syntactic_pass};
+use crate::extraction_cache::LanguagePackId;
 use crate::metrics::ExtractionCounts;
 
 fn write_files(root: &Path, files: &[(&str, &str)]) {
@@ -11,23 +12,6 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
         let full = root.join(path);
         std::fs::create_dir_all(full.parent().unwrap()).unwrap();
         std::fs::write(full, contents).unwrap();
-    }
-}
-
-fn cached_pass(root: &Path, cache: &Path) -> (Graph, Vec<SearchDoc>, ExtractionCounts) {
-    let mut cache = DirectoryCache::new(cache.to_path_buf());
-    let output = resolve(parse(root, &mut cache).unwrap());
-    (output.graph, output.search_docs, output.extractions)
-}
-
-fn assert_docs_equal(left: &[SearchDoc], right: &[SearchDoc]) {
-    assert_eq!(left.len(), right.len());
-    for (left, right) in left.iter().zip(right) {
-        assert_eq!(left.node_id, right.node_id);
-        assert_eq!(left.kind, right.kind);
-        assert_eq!(left.name, right.name);
-        assert_eq!(left.path, right.path);
-        assert_eq!(left.content, right.content);
     }
 }
 
@@ -150,6 +134,46 @@ fn language_packs_do_not_share_identical_bytes() {
     );
 }
 
+/// Each pack's version corpus and the digest of the facts its current
+/// `extractor_version` extracts from it.
+const EXTRACTION_DIGESTS: [(LanguagePackId, &[u8], &str); 7] = [
+    (
+        LanguagePackId::Go,
+        include_bytes!("corpus/go.txt"),
+        "ed33edb71debfe9b97e75d8ba5ee165c7b794bfd882ebbde3821cd32a6fc4400",
+    ),
+    (
+        LanguagePackId::TypeScript,
+        include_bytes!("corpus/typescript.txt"),
+        "c303b6c418b664881b8ce74b35d22a8c71c371afeac92275df2dc94051577aa1",
+    ),
+    (
+        LanguagePackId::Tsx,
+        include_bytes!("corpus/tsx.txt"),
+        "2e0a217923bf71edbaef981f0d07207bf7ff05a6c737934ebb3be8a46f77c78b",
+    ),
+    (
+        LanguagePackId::JavaScript,
+        include_bytes!("corpus/javascript.txt"),
+        "1c57d28a9d674a62e323d21fc682618b07db5162cd3e2e0025654c7e6d18d241",
+    ),
+    (
+        LanguagePackId::Python,
+        include_bytes!("corpus/python.txt"),
+        "82143779bd9876f27aaacbd4cae6ba26dbdd91fa1b59208ff8d2173bcd3f8bb2",
+    ),
+    (
+        LanguagePackId::Rust,
+        include_bytes!("corpus/rust.txt"),
+        "5997a0946da900af74c10b1d2038583e031015c3ca42c7feb7a476252a128a16",
+    ),
+    (
+        LanguagePackId::Java,
+        include_bytes!("corpus/java.txt"),
+        "6aea34a8e420b088ea2b09b0a0672df2a05de95deecf535bf6b863cb5189f6b4",
+    ),
+];
+
 #[test]
 fn extractor_versions_guard_serialized_facts() {
     use sha2::{Digest, Sha256};
@@ -157,13 +181,17 @@ fn extractor_versions_guard_serialized_facts() {
     let changed: Vec<String> = LANGUAGE_PACKS
         .iter()
         .filter_map(|pack| {
+            let (_, corpus, expected) = EXTRACTION_DIGESTS
+                .iter()
+                .find(|(id, _, _)| *id == pack.id)
+                .unwrap_or_else(|| panic!("{} has no version corpus", pack.grammar_name));
             let facts = pack
                 .load()
                 .unwrap()
-                .extract("version corpus", pack.version_corpus)
+                .extract("version corpus", corpus)
                 .unwrap();
             let digest = hex::encode(Sha256::digest(serde_json::to_vec(&facts).unwrap()));
-            (digest != pack.expected_extraction_digest).then(|| {
+            (digest != *expected).then(|| {
                 format!(
                     "{} (extractor_version {}): {digest}",
                     pack.grammar_name, pack.extractor_version
@@ -174,7 +202,7 @@ fn extractor_versions_guard_serialized_facts() {
     assert!(
         changed.is_empty(),
         "extractor output changed — bump extractor_version and update \
-         expected_extraction_digest for: {changed:#?}"
+         EXTRACTION_DIGESTS for: {changed:#?}"
     );
 }
 

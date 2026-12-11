@@ -133,6 +133,13 @@ default). Never run `docker compose down --volumes` against a deployment whose
 data you intend to retain. Back up Postgres and RustFS as one recovery point so
 database Shard pointers cannot outpace the stored objects.
 
+Workers repair their own mirrors in `server-git-cache`: stale git lock files
+are removed before each fetch, and a mirror git reports as damaged is
+re-cloned once its remote answers. A mirror git cannot open at all (for
+example an unparseable `config`) is not judged damaged, so its jobs keep
+failing with git's own error; delete that repo's `<repo id>.git` directory
+from the cache and the next job clones it afresh.
+
 ## Upgrade
 
 1. Back up `postgres-data` and `rustfs-data` together.

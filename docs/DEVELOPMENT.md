@@ -188,12 +188,30 @@ and record the single batch fetching missing current-tree blobs under fetch.
 A server that filters packs but refuses requests for individual blobs
 (protocol v0/v1 without `uploadpack.allowAnySHA1InWant`) cannot serve that
 batch: the index job then refetches the branches with all of their blobs,
-also under fetch, and the mirror stays a full one from then on.
-A mirror is re-cloned only when it is damaged: its skeleton is missing, a
-failed local read was followed by a failing `git fsck`, or a failed fetch
-was followed by a failing `git fsck --connectivity-only`. A fetch that fails
-against a healthy mirror (a stalled transfer, a dangling remote HEAD) fails
-the job with the fetch's own error and keeps the mirror.
+also under fetch, and the mirror stays a full one from then on. Only git's
+own refusal (`not our ref`, `does not allow request for unadvertised
+object`) triggers that refetch; any other failed blob fetch (an unreachable
+remote, a rate limit, a stalled transfer) fails the job with its own error
+and leaves the mirror blobless.
+A mirror is re-cloned only when it is damaged, and only once its remote
+answers:
+
+- its skeleton (`HEAD`, `objects/`, `refs/`) is missing or unreadable;
+- a local git read during indexing (tree inspection, `git archive`,
+  `git log`) exited with an error code of its own, which marks the mirror
+  for the next sync to rebuild. A git that was killed, timed out or could
+  not start, a failure that belongs to `tar`, and a failed blob fetch never
+  mark it;
+- a fetch failed and `git fsck --connectivity-only` then exited with fsck's
+  error bits. A check without a verdict (a timeout, a signal, git's own
+  exit 128) is not damage.
+
+A fetch that fails against a healthy mirror (a stalled transfer, a dangling
+remote HEAD) fails the job with the fetch's own error and keeps the mirror.
+All git work on a mirror happens under its mirror lock, so before fetching
+an existing mirror the worker removes the lock files a killed git left
+inside it (`HEAD.lock`, `config.lock`, `packed-refs.lock`, `shallow.lock`
+and `*.lock` under `refs/`), which would otherwise fail every later fetch.
 No git command a worker runs fetches lazily, so reading history or archiving
 a tree never makes a network request for git objects.
 `upload` measures Shard publication to object storage; `publish` measures

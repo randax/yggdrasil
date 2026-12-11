@@ -49,7 +49,7 @@ async fn index_head(h: &Harness, depth: Option<u32>) {
     let status = admin_status_body(&h.base).await;
     assert_eq!(
         status["repos"][0]["shard"]["revision"],
-        yg_shard::syntactic_revision(&head),
+        yg_shard::syntactic_revision(&common::oid(&head)),
         "new head must be indexed: {status}"
     );
 }

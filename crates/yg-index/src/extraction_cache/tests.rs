@@ -1,33 +1,15 @@
 use super::*;
 use crate::metrics::ExtractionCounts;
-use crate::pass::{parse, resolve};
+use crate::pass::test_support::{assert_docs_equal, cached_pass as pass};
 use sha2::Digest;
-use yg_shard::{Graph, SearchDoc};
 
 const SOURCE: &str = "package p\nfunc Alpha() { Bravo() }\nfunc Bravo() {}\n";
-
-fn pass(root: &Path, cache: &Path) -> (Graph, Vec<SearchDoc>, ExtractionCounts) {
-    let mut cache = DirectoryCache::new(cache.to_path_buf());
-    let output = resolve(parse(root, &mut cache).unwrap());
-    (output.graph, output.search_docs, output.extractions)
-}
 
 fn single_entry(cache: &Path) -> PathBuf {
     let mut entries = fs::read_dir(cache).unwrap();
     let entry = entries.next().unwrap().unwrap().path();
     assert!(entries.next().is_none());
     entry
-}
-
-fn assert_docs_equal(actual: &[SearchDoc], expected: &[SearchDoc]) {
-    assert_eq!(actual.len(), expected.len());
-    for (actual, expected) in actual.iter().zip(expected) {
-        assert_eq!(actual.node_id, expected.node_id);
-        assert_eq!(actual.kind, expected.kind);
-        assert_eq!(actual.name, expected.name);
-        assert_eq!(actual.path, expected.path);
-        assert_eq!(actual.content, expected.content);
-    }
 }
 
 #[test]

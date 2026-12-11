@@ -843,7 +843,7 @@ impl LeasedWork<yg_control::LeasedFetch> for SyncWorker {
         commit: ObjectId,
         _: &dyn StageRecorder,
     ) -> anyhow::Result<JobOutcome> {
-        if self.control.complete_fetch(job, commit.as_str()).await? {
+        if self.control.complete_fetch(job, &commit).await? {
             tracing::info!(slug = %job.slug, %commit, "synced");
             Ok(JobOutcome::Success)
         } else {

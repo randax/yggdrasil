@@ -12,20 +12,20 @@ use crate::forge::GitAuth;
 mod integrity;
 mod process;
 mod source;
+mod stale_locks;
 mod unfiltered;
 mod version;
 
-pub use integrity::{
-    IntegrityCheck, mark_mirror_for_rebuild, mark_mirror_if_damaged, mirror_is_damaged,
-    mirror_needs_rebuild,
-};
+use integrity::mirror_is_damaged;
+pub use integrity::{mark_mirror_for_rebuild, mirror_needs_rebuild};
 use process::GIT_TIMEOUT;
 pub use process::local_git_command;
-pub(crate) use process::{GitOperation, GitRun};
+pub(crate) use process::{GitExitError, GitOperation, GitRun, GitRunError};
 pub use source::MirrorSource;
 use source::{BRANCH_REFSPEC, depth_args};
+use stale_locks::sweep_stale_locks;
 pub(crate) use unfiltered::refetch_unfiltered;
-pub use version::{GitVersion, GitVersionError, require_supported_git};
+pub use version::{GitVersion, require_supported_git};
 
 /// Resolve the Forge token for a clone: read the env var the control
 /// plane names, if any. Defense in depth: whatever the control plane
@@ -46,20 +46,22 @@ pub fn forge_token(token_env: Option<&str>, clone_url: &str) -> Option<String> {
 pub async fn remote_head_commit(
     clone_url: &str,
     auth: Option<&GitAuth>,
-) -> anyhow::Result<Option<String>> {
+) -> anyhow::Result<Option<ObjectId>> {
     let args = ["ls-remote", clone_url, "HEAD"];
     let out = GitRun::without_repository(GitOperation::LsRemote, &args)
         .auth(auth)
         .run()
         .await
         .with_context(|| format!("polling {clone_url} for its head"))?;
-    // ls-remote (no --symref) prints one line, `<sha>\tHEAD`; take the sha.
-    let head = out.lines().find_map(|line| {
-        let (oid, name) = line.split_once('\t')?;
-        (name == "HEAD" && oid.len() >= 40 && oid.bytes().all(|b| b.is_ascii_hexdigit()))
-            .then(|| oid.to_string())
-    });
-    Ok(head)
+    Ok(advertised_head_commit(&out))
+}
+
+/// The commit `ls-remote` lists for HEAD: a `<oid>\tHEAD` line.
+fn advertised_head_commit(ls_remote: &str) -> Option<ObjectId> {
+    ls_remote
+        .lines()
+        .filter_map(|line| line.strip_suffix("\tHEAD"))
+        .find_map(|oid| ObjectId::try_from(oid).ok())
 }
 
 /// Where repo `repo_id`'s bare mirror lives inside a worker's git cache.
@@ -111,11 +113,14 @@ impl GitFetcher {
     ///
     /// A mirror is discarded and re-cloned only on evidence that it is
     /// damaged: its skeleton is wreckage (interrupted clone, stray
-    /// deletion), a failed local read marked it, or git's integrity
-    /// check condemns it after a failed fetch. A fetch that fails
-    /// against a healthy mirror returns its own error and keeps the
-    /// mirror — a stalled transfer or a dangling remote HEAD must not
-    /// cost a full re-clone on every retry.
+    /// deletion), a failed local read marked it, or — after a failed
+    /// fetch — the remote answers and `git fsck --connectivity-only`
+    /// exits with its own error bits. An fsck that gave no verdict (a
+    /// timeout, a signal, git's `die()` exit 128) is not damage, and a
+    /// fetch that fails against a healthy mirror returns its own error
+    /// and keeps the mirror — a stalled transfer or a dangling remote
+    /// HEAD must not cost a full re-clone on every retry. Lock files a
+    /// killed git left in the mirror are swept before the fetch.
     ///
     /// Callers hold the repo's [`lock_mirror`] guard across this call
     /// (and any reads of the mirror they do around it) — the lock is not
@@ -151,6 +156,7 @@ impl GitFetcher {
             remote_head(source).await?;
             return self.rebuild(repo_id, &local, source, recorder).await;
         }
+        sweep_stale_locks(&local).await;
         let fetched = {
             let _stage = StageTimer::new(recorder, JobStage::Fetch);
             Self::fetch(&local, source).await
@@ -168,9 +174,7 @@ impl GitFetcher {
         // preserve the original fetch diagnostics for rate-limit
         // detection. The probe comes first because it is cheap and an
         // unreachable remote is the usual reason a fetch fails.
-        if remote_head(source).await.is_err()
-            || !mirror_is_damaged(&local, IntegrityCheck::Connectivity).await
-        {
+        if remote_head(source).await.is_err() || !mirror_is_damaged(&local).await {
             return Err(error);
         }
         tracing::warn!(clone_url = %source.clone_url, error = format!("{error:#}"), "fetch failed and the mirror is damaged; rebuilding it");
@@ -278,7 +282,7 @@ impl GitFetcher {
                     && let Err(e) = GitRun::in_mirror(
                         local,
                         GitOperation::UpdateRef,
-                        &["update-ref", "--no-deref", "HEAD", &oid],
+                        &["update-ref", "--no-deref", "HEAD", oid.as_str()],
                     )
                     .run()
                     .await
@@ -380,7 +384,7 @@ enum RemoteHead {
     /// The default branch, from the symref capability.
     Branch(String),
     /// The server hid the symref but still listed HEAD's commit.
-    Commit(String),
+    Commit(ObjectId),
     /// No HEAD advertised at all (unborn HEAD, empty repo).
     Unknown,
 }
@@ -400,11 +404,7 @@ async fn remote_head(source: &MirrorSource<'_>) -> anyhow::Result<RemoteHead> {
     if let Some(branch) = symref {
         return Ok(RemoteHead::Branch(branch));
     }
-    let oid = out.lines().find_map(|line| {
-        let oid = line.strip_suffix("\tHEAD")?;
-        (oid.len() >= 40 && oid.bytes().all(|b| b.is_ascii_hexdigit())).then(|| oid.to_string())
-    });
-    Ok(oid.map_or(RemoteHead::Unknown, RemoteHead::Commit))
+    Ok(advertised_head_commit(&out).map_or(RemoteHead::Unknown, RemoteHead::Commit))
 }
 
 /// Run git for a yes/no question, `Ok` only when git actually ran. A
@@ -598,6 +598,21 @@ mod sync_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn advertised_head_is_the_object_id_listed_for_head() {
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        let head = |output: &str| advertised_head_commit(output).map(|id| id.to_string());
+        assert_eq!(head(&format!("{oid}\tHEAD\n")).as_deref(), Some(oid));
+        assert_eq!(
+            head(&format!("ref: refs/heads/main\tHEAD\n{oid}\tHEAD\n")).as_deref(),
+            Some(oid),
+            "the symref line is not a commit"
+        );
+        assert_eq!(head(""), None, "an unborn HEAD advertises nothing");
+        assert_eq!(head(&format!("{oid}\trefs/heads/main\n")), None);
+        assert_eq!(head("--upload-pack=x\tHEAD\n"), None);
+    }
 
     #[test]
     fn head_validation_rejects_crash_artifacts_and_accepts_gits_shapes() {

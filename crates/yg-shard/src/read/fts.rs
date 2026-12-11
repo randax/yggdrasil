@@ -292,13 +292,17 @@ mod tests {
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
 
+    fn test_commit(digit: char) -> yg_oid::ObjectId {
+        yg_oid::ObjectId::try_from(digit.to_string().repeat(40)).unwrap()
+    }
+
     #[tokio::test]
     async fn cancelled_fts_unpack_finishes_accounting_committed_paths() {
         let store = Arc::new(object_store::memory::InMemory::new());
         let published = write_shard(
             store.clone().as_ref(),
             71,
-            "cancelled-unpack",
+            &test_commit('c'),
             Graph {
                 nodes: vec![Node::file("cancelled.rs")],
                 edges: Vec::new(),
@@ -375,13 +379,13 @@ mod tests {
     async fn failed_fts_unpack_accounts_the_committed_archive() {
         let store = Arc::new(object_store::memory::InMemory::new());
         let repo_id = 72;
-        let commit = "invalid-tar";
-        let revision = syntactic_revision(commit);
+        let commit = test_commit('f');
+        let revision = syntactic_revision(&commit);
         let invalid_archive = b"checksum-valid bytes that are not a tar archive".to_vec();
         let sha = hex::encode(Sha256::digest(&invalid_archive));
         let manifest = Manifest {
             schema_version: SCHEMA_VERSION,
-            commit: commit.into(),
+            commit,
             pass: SYNTACTIC_PASS.into(),
             counts: Counts { nodes: 0, edges: 0 },
             segments: BTreeMap::from([(

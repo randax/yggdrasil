@@ -112,9 +112,15 @@ impl ObjectStore for CountingStore {
 }
 
 /// A tiny published Shard to read back: one File defining one Symbol.
+/// A valid commit id standing in for a fixture's label.
+fn commit_for(label: &str) -> yg_oid::ObjectId {
+    use sha2::Digest;
+    yg_oid::ObjectId::try_from(hex::encode(sha2::Sha256::digest(label))).unwrap()
+}
+
 async fn publish_fixture_shard(store: &dyn ObjectStore, repo_id: i64, commit: &str) -> String {
     let (graph, search_docs) = fixture_shard();
-    write_shard(store, repo_id, commit, graph, search_docs)
+    write_shard(store, repo_id, &commit_for(commit), graph, search_docs)
         .await
         .expect("publishing the fixture Shard")
         .revision
@@ -343,7 +349,7 @@ async fn a_partial_reclamation_is_fully_republished_and_served() {
     ));
 
     let (graph, search_docs) = fixture_shard();
-    write_shard(store.as_ref(), 9, commit, graph, search_docs)
+    write_shard(store.as_ref(), 9, &commit_for(commit), graph, search_docs)
         .await
         .expect("the next index run repairs the partial deletion");
     let dir = tempfile::tempdir().unwrap();
@@ -387,7 +393,7 @@ async fn a_cold_fts_segment_refreshes_a_warm_manifest_after_same_revision_republ
         path: Some("main.go".into()),
         content: "Repaired".into(),
     });
-    write_shard(store.as_ref(), 11, commit, graph, search_docs)
+    write_shard(store.as_ref(), 11, &commit_for(commit), graph, search_docs)
         .await
         .unwrap();
 
@@ -420,7 +426,12 @@ async fn a_manifest_with_a_missing_listed_segment_is_not_published() {
         .await
         .unwrap();
 
-    assert!(published_shard(&store, 3, commit).await.unwrap().is_none());
+    assert!(
+        published_shard(&store, 3, &commit_for(commit))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -451,7 +462,12 @@ async fn every_manifest_listed_segment_must_exist_before_publication_is_trusted(
         .await
         .unwrap();
 
-    assert!(published_shard(&store, 4, commit).await.unwrap().is_none());
+    assert!(
+        published_shard(&store, 4, &commit_for(commit))
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -682,8 +698,8 @@ async fn a_restarted_cache_reuses_an_intact_segment_without_refetching_it() {
 async fn a_manifest_recording_a_non_checksum_segment_name_is_refused() {
     use object_store::ObjectStoreExt;
     let store = Arc::new(CountingStore::new());
-    let commit = "abc123";
-    let revision = yg_shard::syntactic_revision(commit);
+    let commit = commit_for("abc123");
+    let revision = yg_shard::syntactic_revision(&commit);
 
     // A doctored manifest: consistent with its revision, but its
     // segment "checksum" tries to reach outside the cache directory.
@@ -717,7 +733,7 @@ async fn a_manifest_recording_a_non_checksum_segment_name_is_refused() {
 async fn a_shard_from_an_older_schema_is_refused_with_a_typed_error() {
     use object_store::ObjectStoreExt;
     let store = Arc::new(CountingStore::new());
-    let commit = "abc123";
+    let commit = commit_for("abc123");
 
     // A manifest honestly describing an older-schema revision — exactly
     // what a pre-deploy Shard looks like to a binary that has since
@@ -764,7 +780,7 @@ async fn a_shard_from_an_older_schema_is_refused_with_a_typed_error() {
 async fn a_stale_revision_is_fetched_at_most_once_per_process() {
     use object_store::ObjectStoreExt;
     let store = Arc::new(CountingStore::new());
-    let commit = "abc123";
+    let commit = commit_for("abc123");
 
     // An honest older-schema manifest, as a deploy rollout leaves behind
     // until re-indexing converges.

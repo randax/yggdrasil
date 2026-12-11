@@ -2,6 +2,7 @@ use std::path::Path;
 
 use super::process::git_command;
 use super::*;
+use crate::test_git::fixture_git;
 
 #[derive(Default)]
 struct ObservedStages(std::sync::Mutex<Vec<JobStage>>);
@@ -10,24 +11,6 @@ impl StageRecorder for ObservedStages {
     fn observe_stage(&self, stage: JobStage, _: Duration) {
         self.0.lock().unwrap().push(stage);
     }
-}
-
-fn fixture_git(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(["-c", "user.name=Test User"])
-        .args(["-c", "user.email=test@example.test"])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 /// A remote with one empty commit on `main`; returns its head.
@@ -73,10 +56,10 @@ async fn sync_records_clone_and_fetch_stages_including_failures() {
         assert_eq!(result.kind, kind);
     }
     let mirror = mirror_path(cache.path(), 1);
-    // A malformed config leaves the bare skeleton intact, but makes
-    // fetch fail and the integrity check with it. A reachable remote
-    // permits exactly one re-clone.
-    std::fs::write(mirror.join("config"), b"[broken\n").unwrap();
+    // A ref holding garbage leaves the bare skeleton intact, but fails
+    // every fetch and git's connectivity check with it. A reachable
+    // remote permits exactly one re-clone.
+    std::fs::write(mirror.join("refs/heads/main"), b"garbage\n").unwrap();
     let healed = fetcher
         .sync(1, &source(remote_path), &recorder)
         .await
@@ -139,14 +122,14 @@ async fn a_failed_fetch_keeps_a_healthy_mirror_and_reports_its_own_error() {
     let cache = tempfile::tempdir().unwrap();
     let fetcher = GitFetcher::new(cache.path());
     let recorder = ObservedStages::default();
-    let _guard = lock_mirror(cache.path(), 1, Duration::from_secs(1))
+    let _guard = lock_mirror(cache.path(), 3, Duration::from_secs(1))
         .await
         .unwrap();
     fetcher
-        .sync(1, &source(remote_path), &recorder)
+        .sync(3, &source(remote_path), &recorder)
         .await
         .unwrap();
-    let mirror = mirror_path(cache.path(), 1);
+    let mirror = mirror_path(cache.path(), 3);
     // A re-clone replaces the whole directory; this file tells the two apart.
     let sentinel = mirror.join("survives-unless-recloned");
     std::fs::write(&sentinel, []).unwrap();
@@ -158,7 +141,7 @@ async fn a_failed_fetch_keeps_a_healthy_mirror_and_reports_its_own_error() {
 
     for _retry in 0..2 {
         let error = fetcher
-            .sync(1, &source(remote_path), &recorder)
+            .sync(3, &source(remote_path), &recorder)
             .await
             .unwrap_err();
         assert!(
@@ -204,5 +187,98 @@ async fn localized_git_stderr_still_exposes_an_english_rate_limit() {
             .for_kind("git")
             .is_rate_limit(&stderr),
         "C-locale git stderr must remain recognizable as a rate limit: {stderr:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_integrity_check_without_a_verdict_keeps_the_mirror() {
+    let remote = tempfile::tempdir().unwrap();
+    let remote_path = remote.path().to_str().unwrap();
+    remote_with_one_commit(remote.path());
+    let cache = tempfile::tempdir().unwrap();
+    let fetcher = GitFetcher::new(cache.path());
+    let recorder = ObservedStages::default();
+    let _guard = lock_mirror(cache.path(), 4, Duration::from_secs(1))
+        .await
+        .unwrap();
+    fetcher
+        .sync(4, &source(remote_path), &recorder)
+        .await
+        .unwrap();
+    let mirror = mirror_path(cache.path(), 4);
+    // git dies (exit 128) on a config it cannot parse: the fetch fails
+    // and fsck cannot run, which is not a verdict on the mirror.
+    std::fs::write(mirror.join("config"), b"[broken\n").unwrap();
+
+    let error = fetcher
+        .sync(4, &source(remote_path), &recorder)
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("bad config"), "{error:#}");
+    assert_eq!(
+        std::fs::read(mirror.join("config")).unwrap(),
+        b"[broken\n",
+        "the mirror must not be re-cloned"
+    );
+    assert_eq!(
+        *recorder.0.lock().unwrap(),
+        [JobStage::Clone, JobStage::Fetch],
+    );
+}
+
+#[tokio::test]
+async fn stale_git_locks_do_not_wedge_a_mirror() {
+    let remote = tempfile::tempdir().unwrap();
+    let remote_path = remote.path().to_str().unwrap();
+    remote_with_one_commit(remote.path());
+    // Shallow clones need a transport that honours --depth.
+    let url = format!("file://{remote_path}");
+    let shallow = MirrorSource {
+        clone_url: &url,
+        auth: None,
+        depth: Some(1),
+    };
+    let cache = tempfile::tempdir().unwrap();
+    let fetcher = GitFetcher::new(cache.path());
+    let recorder = ObservedStages::default();
+    let _guard = lock_mirror(cache.path(), 5, Duration::from_secs(1))
+        .await
+        .unwrap();
+    fetcher.sync(5, &shallow, &recorder).await.unwrap();
+    let mirror = mirror_path(cache.path(), 5);
+    assert!(
+        mirror.join("shallow").exists(),
+        "the fixture must be shallow"
+    );
+    let sentinel = mirror.join("survives-unless-recloned");
+    std::fs::write(&sentinel, []).unwrap();
+
+    // What a git child killed mid-fetch leaves behind.
+    let locks = [
+        mirror.join("refs/heads/main.lock"),
+        mirror.join("shallow.lock"),
+    ];
+    for lock in &locks {
+        std::fs::write(lock, []).unwrap();
+    }
+    fixture_git(
+        remote.path(),
+        &["commit", "--allow-empty", "--message=second"],
+    );
+    let expected_head = fixture_git(remote.path(), &["rev-parse", "HEAD"]);
+
+    let synced = fetcher.sync(5, &shallow, &recorder).await.unwrap();
+    assert_eq!(synced.kind, SyncKind::Fetched);
+    assert_eq!(synced.head.as_str(), expected_head);
+    assert!(
+        sentinel.exists(),
+        "the mirror must be fetched, not re-cloned"
+    );
+    for lock in &locks {
+        assert!(!lock.exists(), "{} must be swept", lock.display());
+    }
+    assert!(
+        cache.path().join("5.git.lock").exists(),
+        "the advisory mirror lock beside the mirror is not git's"
     );
 }

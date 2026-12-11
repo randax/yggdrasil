@@ -4,7 +4,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use yg_shard::{Edge, EdgeKind, Graph, Node, Provenance, SYNTACTIC_MATCH};
 
-use crate::pass::extraction::{GoFileFacts, GoReference, SimpleFileFacts, SimpleLanguageTag};
+use crate::pass::extraction::{
+    FileFacts, GoFileFacts, GoReference, LocalSymbol, Position, SimpleFileFacts, SimpleLanguageTag,
+};
 
 /// Confidence cap for IMPLEMENTS, which matches method *names* only —
 /// signatures are invisible to a reasonable syntactic pass, so even a
@@ -59,7 +61,7 @@ impl SimpleSymbolIndex {
                     .entry(name.clone())
                     .or_default()
                     .push(SimpleSymbol {
-                        id: id.clone(),
+                        id: file.id(*id).to_string(),
                         file_id: file.file_id.clone(),
                         dir: file.dir.clone(),
                     });
@@ -112,23 +114,23 @@ impl SymbolIndex {
                     .functions
                     .entry(name.clone())
                     .or_default()
-                    .push((id.clone(), file.dir.clone()));
+                    .push((file.id(*id).to_string(), file.dir.clone()));
             }
             for method in &file.methods {
                 index
                     .methods
                     .entry(method.name.clone())
                     .or_default()
-                    .push((method.id.clone(), file.dir.clone()));
+                    .push((file.id(method.id).to_string(), file.dir.clone()));
             }
             for declared in &file.types {
                 index
                     .types
                     .entry(declared.name.clone())
                     .or_default()
-                    .push((declared.id.clone(), file.dir.clone()));
+                    .push((file.id(declared.id).to_string(), file.dir.clone()));
                 if declared.interface.is_some() {
-                    index.interface_ids.insert(declared.id.clone());
+                    index.interface_ids.insert(file.id(declared.id).to_string());
                 }
             }
             for import in &file.imports {
@@ -287,19 +289,28 @@ fn resolve_import_dirs(modules: &[(String, String)], import_path: &str) -> Vec<S
     dirs
 }
 
+/// Where one reference sits: the declaration it belongs to and its
+/// position, both local to `file`.
+struct Reference<'a, F> {
+    file: &'a FileFacts<F>,
+    from: LocalSymbol,
+    at: &'a Position,
+}
+
 /// One edge per candidate at split confidence — ADR 0006's ambiguity
 /// policy in one place: N candidates share SYNTACTIC_MATCH equally,
 /// recorded rather than dropped; no candidates, no edges.
-fn push_candidate_edges(
+fn push_candidate_edges<F>(
     graph: &mut Graph,
-    src: &str,
+    reference: &Reference<'_, F>,
     candidates: &[&str],
     kind: EdgeKind,
-    location: &str,
 ) {
     if candidates.is_empty() {
         return;
     }
+    let src = reference.file.id(reference.from);
+    let location = reference.file.site(reference.at);
     let confidence = SYNTACTIC_MATCH / candidates.len() as f64;
     for target in candidates {
         graph.edges.push(Edge {
@@ -308,7 +319,7 @@ fn push_candidate_edges(
             kind,
             provenance: Provenance::Syntactic,
             confidence,
-            location: Some(location.to_string()),
+            location: Some(location.clone()),
         });
     }
 }
@@ -354,7 +365,7 @@ fn emit_import_edges(
         emit_import(
             &file.file_id,
             &import.path,
-            &import.location,
+            &file.site(&import.location),
             &targets,
             confidence,
             imported,
@@ -371,13 +382,12 @@ fn emit_call_edges(file: &GoFileFacts, index: &SymbolIndex, graph: &mut Graph) {
     let allow_repo_wide = !file.has_dot_import;
     for call in &file.calls {
         let candidates = index.resolve_callee(&call.callee, &file.dir, allow_repo_wide);
-        push_candidate_edges(
-            graph,
-            &call.caller_id,
-            &candidates,
-            EdgeKind::Calls,
-            &call.location,
-        );
+        let reference = Reference {
+            file,
+            from: call.caller_id,
+            at: &call.location,
+        };
+        push_candidate_edges(graph, &reference, &candidates, EdgeKind::Calls);
     }
 }
 
@@ -393,13 +403,12 @@ fn emit_extends_edges(file: &GoFileFacts, index: &SymbolIndex, graph: &mut Graph
         if embed.subject_is_interface {
             candidates.retain(|id| index.interface_ids.contains(*id));
         }
-        push_candidate_edges(
-            graph,
-            &embed.subject_id,
-            &candidates,
-            EdgeKind::Extends,
-            &embed.location,
-        );
+        let reference = Reference {
+            file,
+            from: embed.subject_id,
+            at: &embed.location,
+        };
+        push_candidate_edges(graph, &reference, &candidates, EdgeKind::Extends);
     }
 }
 
@@ -441,7 +450,7 @@ fn resolve_interface_methods(
                 continue;
             };
             pending.insert(
-                declared.id.clone(),
+                file.id(declared.id).to_string(),
                 PendingInterfaceMethods {
                     methods: shape.direct_methods.clone(),
                     embeds: Vec::with_capacity(shape.embedded_count),
@@ -456,7 +465,7 @@ fn resolve_interface_methods(
     for file in files {
         let allow_repo_wide = !file.has_dot_import;
         for embed in &file.embeds {
-            let Some(methods) = pending.get_mut(&embed.subject_id) else {
+            let Some(methods) = pending.get_mut(file.id(embed.subject_id)) else {
                 continue;
             };
             methods.observed_embeds += 1;
@@ -481,10 +490,11 @@ fn resolve_interface_methods(
         let mut progress = Vec::new();
         for file in files {
             for declared in &file.types {
-                if resolved.contains_key(&declared.id) {
+                let id = file.id(declared.id);
+                if resolved.contains_key(id) {
                     continue;
                 }
-                let Some(methods) = pending.get(&declared.id) else {
+                let Some(methods) = pending.get(id) else {
                     continue;
                 };
                 if methods.blocked || !methods.embeds.iter().all(|id| resolved.contains_key(id)) {
@@ -500,7 +510,7 @@ fn resolve_interface_methods(
                             .cloned(),
                     );
                 }
-                progress.push((declared.id.clone(), transitive));
+                progress.push((id.to_string(), transitive));
             }
         }
         if progress.is_empty() {
@@ -548,7 +558,7 @@ fn emit_implements_edges(files: &[GoFileFacts], index: &SymbolIndex, graph: &mut
                 concrete
                     .entry((file.dir.as_str(), declared.name.as_str()))
                     .or_default()
-                    .push(&declared.id);
+                    .push(file.id(declared.id));
             }
         }
     }
@@ -558,7 +568,8 @@ fn emit_implements_edges(files: &[GoFileFacts], index: &SymbolIndex, graph: &mut
             // Only interfaces whose transitive method set resolved can
             // be matched. Empty interfaces (`any`) match nothing —
             // everything satisfies them, so those edges would be noise.
-            let Some(needed) = interface_methods.get(&declared.id) else {
+            let interface_id = file.id(declared.id);
+            let Some(needed) = interface_methods.get(interface_id) else {
                 continue;
             };
             if needed.is_empty() {
@@ -585,7 +596,7 @@ fn emit_implements_edges(files: &[GoFileFacts], index: &SymbolIndex, graph: &mut
                 for type_id in concrete.get(key).map(Vec::as_slice).unwrap_or(&[]) {
                     graph.edges.push(Edge {
                         src: type_id.to_string(),
-                        dst: declared.id.clone(),
+                        dst: interface_id.to_string(),
                         kind: EdgeKind::Implements,
                         provenance: Provenance::Syntactic,
                         confidence: NAME_ONLY_MATCH,
@@ -606,7 +617,7 @@ fn emit_simple_import_edges(
         emit_import(
             &file.file_id,
             &import.path,
-            &import.location,
+            &file.site(&import.location),
             &[],
             SYNTACTIC_MATCH,
             imported,
@@ -655,13 +666,12 @@ fn emit_import(
 fn emit_simple_call_edges(file: &SimpleFileFacts, index: &SimpleSymbolIndex, graph: &mut Graph) {
     for call in &file.calls {
         let candidates = index.resolve(file, &call.callee);
-        push_candidate_edges(
-            graph,
-            &call.caller_id,
-            &candidates,
-            EdgeKind::Calls,
-            &call.location,
-        );
+        let reference = Reference {
+            file,
+            from: call.caller_id,
+            at: &call.location,
+        };
+        push_candidate_edges(graph, &reference, &candidates, EdgeKind::Calls);
     }
 }
 

@@ -216,7 +216,8 @@ mod tests {
             .await
             .unwrap()
             .with_history_facts(Some(facts.clone()));
-        let published = publish_shard(&store, REPO_ID, HEAD, prepared)
+        let head = ObjectId::try_from(HEAD).unwrap();
+        let published = publish_shard(&store, REPO_ID, &head, prepared)
             .await
             .unwrap();
         let revision = &published.revision;

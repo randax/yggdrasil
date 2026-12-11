@@ -7,6 +7,7 @@ mod leased_job;
 pub use leased_job::LeasedJob;
 
 use anyhow::Context;
+use yg_oid::ObjectId;
 
 use crate::ControlPlane;
 use crate::forges::ForgeUrl;
@@ -124,8 +125,10 @@ pub struct LeasedIndex {
     /// Failures so far (0 on the first run).
     pub attempts: i32,
     pub slug: String,
-    /// The commit to index — the repo's sync position at claim time.
-    pub commit: String,
+    /// The commit to index — the repo's sync position at claim time. A
+    /// stored value that is not an object id fails the claim's row decode.
+    #[sqlx(try_from = "String")]
+    pub commit: ObjectId,
     /// Forge kind, e.g. `github` — selects the worker's forge adapter.
     pub forge_kind: String,
     /// Forge root; the clone URL is `{base_url}/{slug}`.

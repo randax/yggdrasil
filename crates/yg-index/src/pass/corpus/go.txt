@@ -32,8 +32,8 @@ type (
 )
 
 const (
-	Limit, Burst = 12, 24
-	Mode         = "fast"
+	Limit = 12
+	Mode  = "fast"
 )
 
 const Single = 1

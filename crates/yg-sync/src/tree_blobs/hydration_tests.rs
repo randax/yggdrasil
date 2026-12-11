@@ -1,6 +1,7 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::*;
+use crate::test_git::fixture_git as git;
 
 #[derive(Default)]
 struct ObservedStages(std::sync::Mutex<Vec<JobStage>>);
@@ -9,25 +10,6 @@ impl StageRecorder for ObservedStages {
     fn observe_stage(&self, stage: JobStage, _: std::time::Duration) {
         self.0.lock().unwrap().push(stage);
     }
-}
-
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = std::process::Command::new("git")
-        .current_dir(dir)
-        .args(["-c", "user.name=Test User"])
-        .args(["-c", "user.email=test@example.test"])
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_owned()
 }
 
 /// A served repository and a blobless mirror of it.
@@ -220,11 +202,35 @@ async fn a_commit_no_branch_reaches_is_reported_as_unfetchable() {
 }
 
 #[tokio::test]
-async fn an_unreachable_remote_fails_as_a_fetch_and_keeps_the_mirror_blobless() {
+async fn a_transient_fetch_failure_is_returned_without_refetching() {
     let fixture = Fixture::serving(true);
     let commit = fixture.commit("a", "first");
     fixture.clone_blobless();
     std::fs::remove_dir_all(fixture.source_dir()).unwrap();
+
+    let recorder = ObservedStages::default();
+    let error = hydrate_tree_blobs(&fixture.mirror(), &commit, &fixture.source(), &recorder)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, BlobHydrationError::Fetch(_)), "{error}");
+    assert!(!error.git_rejected_local_read());
+    // An unfiltered refetch would have failed under its own context.
+    let message = error.to_string();
+    assert!(message.contains("git fetch failed:"), "{message}");
+    assert!(!message.contains("refetching"), "{message}");
+    assert_eq!(fixture.filter().as_deref(), Some("blob:none"));
+    assert_eq!(*recorder.0.lock().unwrap(), [JobStage::Fetch]);
+}
+
+#[tokio::test]
+async fn a_mirror_git_cannot_read_is_a_rejected_local_read() {
+    let fixture = Fixture::serving(true);
+    let commit = fixture.commit("a", "first");
+    fixture.clone_blobless();
+    // The commit and its tree are gone: git exits with its own error.
+    let packs = fixture.mirror().join("objects/pack");
+    std::fs::remove_dir_all(&packs).unwrap();
+    std::fs::create_dir(&packs).unwrap();
 
     let error = hydrate_tree_blobs(
         &fixture.mirror(),
@@ -234,6 +240,6 @@ async fn an_unreachable_remote_fails_as_a_fetch_and_keeps_the_mirror_blobless() 
     )
     .await
     .unwrap_err();
-    assert!(matches!(error, BlobHydrationError::Fetch(_)), "{error}");
-    assert_eq!(fixture.filter().as_deref(), Some("blob:none"));
+    assert!(matches!(error, BlobHydrationError::Inspect(_)), "{error}");
+    assert!(error.git_rejected_local_read(), "{error}");
 }

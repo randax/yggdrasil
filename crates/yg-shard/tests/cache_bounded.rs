@@ -219,6 +219,12 @@ fn staged_temp_file_bytes(cache_dir: &std::path::Path) -> usize {
         .unwrap_or(0)
 }
 
+/// A valid commit id standing in for a fixture's label.
+fn commit_for(label: &str) -> yg_oid::ObjectId {
+    use sha2::Digest;
+    yg_oid::ObjectId::try_from(hex::encode(sha2::Sha256::digest(label))).unwrap()
+}
+
 async fn publish_graph(store: &dyn ObjectStore, repo_id: i64, label: &str, files: usize) -> String {
     let nodes = (0..files)
         .map(|index| {
@@ -229,7 +235,7 @@ async fn publish_graph(store: &dyn ObjectStore, repo_id: i64, label: &str, files
     write_shard(
         store,
         repo_id,
-        label,
+        &commit_for(label),
         Graph {
             nodes,
             edges: Vec::<Edge>::new(),

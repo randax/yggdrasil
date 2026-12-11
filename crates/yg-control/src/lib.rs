@@ -26,8 +26,7 @@ pub use metrics::{
     time_stage,
 };
 pub use polling::{
-    DuePoll, InvalidPollHeadSha, PollEtag, PollHeadObservation, PollHeadSha, PollLastModified,
-    PollRecordOutcome, PollValidators,
+    DuePoll, PollEtag, PollHeadObservation, PollLastModified, PollRecordOutcome, PollValidators,
 };
 pub use repos::{
     AddRepo, AddRepoOutcome, IndexedRepo, QualifierConflict, REPO_QUALIFIER_SQL, RepoSyncStatus,

@@ -14,6 +14,7 @@ use yg_control::{
     ControlPlane, JobStage, LeasedIndex, ShardOperationFence, ShardOperationGuard, ShardRecord,
     ShardState, StageRecorder, StageTimer, SupersededShard, finish_shard_operation, time_stage,
 };
+use yg_oid::ObjectId;
 use yg_shard::{PreparedShard, PublishedShard};
 
 #[cfg(any(test, feature = "contract"))]
@@ -220,7 +221,7 @@ pub async fn publish_revision<C, P, F>(
     control: &C,
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
     prepare: P,
     recorder: &dyn StageRecorder,
 ) -> anyhow::Result<Publication<C::Fence>>
@@ -285,7 +286,7 @@ where
 pub async fn settle_publication<C: RevisionControl>(
     control: &C,
     job: &C::Job,
-    commit: &str,
+    commit: &ObjectId,
     publication: Publication<C::Fence>,
     recorder: &dyn StageRecorder,
 ) -> anyhow::Result<PublicationSettlement> {
@@ -438,7 +439,7 @@ mod tests {
     async fn an_already_published_revision_rechecks_under_lock_without_preparation() {
         let store = Arc::new(object_store::memory::InMemory::new());
         let repo_id = 17;
-        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let commit = &ObjectId::try_from("0123456789abcdef0123456789abcdef01234567").unwrap();
         let fixture = yg_shard::prepare_shard(yg_shard::Graph::default(), Vec::new())
             .await
             .expect("fixture segments build");

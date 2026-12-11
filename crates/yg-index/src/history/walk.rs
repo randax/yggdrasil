@@ -38,12 +38,22 @@ pub(crate) async fn is_ancestor(git_dir: &Path, previous: &ObjectId, commit: &Ob
     )
 }
 
-/// `git log` ran and rejected the walk.
+/// `git log` ran and did not succeed.
 #[derive(Debug, thiserror::Error)]
 #[error("reading history for {revision}: git log failed: {diagnostic}")]
-struct GitLogFailed {
+pub(crate) struct GitLogFailed {
     revision: String,
+    /// `None` when a signal ended git before it could exit.
+    exit_code: Option<i32>,
     diagnostic: String,
+}
+
+impl GitLogFailed {
+    /// Whether git ran to an exit code of its own: its verdict on the
+    /// walk, not a kill.
+    pub(crate) fn exited_with_code(&self) -> bool {
+        self.exit_code.is_some()
+    }
 }
 
 /// Walk all history or only the disjoint previous..head range. Raw author
@@ -83,6 +93,7 @@ pub(crate) async fn walk_history(
     if !out.status.success() {
         return Err(GitLogFailed {
             revision,
+            exit_code: out.status.code(),
             diagnostic: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         }
         .into());

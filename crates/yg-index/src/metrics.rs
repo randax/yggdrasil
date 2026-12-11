@@ -7,7 +7,7 @@ use prometheus_client::registry::Registry;
 
 /// How an index job obtained its commit history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WalkMode {
+pub(crate) enum WalkMode {
     Full,
     Incremental,
 }

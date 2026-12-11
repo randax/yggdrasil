@@ -250,7 +250,10 @@ async fn rediscovery_does_not_requeue_repos_that_are_already_included() {
         .expect("initial discovery queued a fetch");
     assert!(
         control
-            .complete_fetch(&fetch, "feedface0000000000000000000000000000feed")
+            .complete_fetch(
+                &fetch,
+                &common::oid("feedface0000000000000000000000000000feed")
+            )
             .await
             .unwrap(),
         "initial fetch completion lands"
@@ -1210,7 +1213,10 @@ async fn a_worker_that_outlived_its_lease_cannot_clobber_the_new_claim() {
     // A finally finishes — too late. Its result must be discarded.
     assert!(
         !control
-            .complete_fetch(&stale, "deadbeef0000000000000000000000000000dead")
+            .complete_fetch(
+                &stale,
+                &common::oid("deadbeef0000000000000000000000000000dead")
+            )
             .await
             .unwrap(),
         "a stale completion must report that it was discarded"
@@ -1241,7 +1247,10 @@ async fn a_worker_that_outlived_its_lease_cannot_clobber_the_new_claim() {
     // B's own completion still lands.
     assert!(
         control
-            .complete_fetch(&fresh, "feedface0000000000000000000000000000feed")
+            .complete_fetch(
+                &fresh,
+                &common::oid("feedface0000000000000000000000000000feed")
+            )
             .await
             .unwrap(),
         "the live lease holder's completion must apply"
@@ -1300,7 +1309,10 @@ async fn a_heartbeating_worker_keeps_a_job_whose_work_outlives_the_base_lease() 
     // …and the (renewed) worker's completion lands normally.
     assert!(
         control
-            .complete_fetch(&job, "feedface0000000000000000000000000000feed")
+            .complete_fetch(
+                &job,
+                &common::oid("feedface0000000000000000000000000000feed")
+            )
             .await
             .unwrap(),
         "completion under a renewed lease must apply"
@@ -1368,7 +1380,10 @@ async fn a_reclaimed_jobs_old_lease_token_can_neither_renew_nor_settle() {
     );
     assert!(
         !control
-            .complete_fetch(&stale, "deadbeef0000000000000000000000000000dead")
+            .complete_fetch(
+                &stale,
+                &common::oid("deadbeef0000000000000000000000000000dead")
+            )
             .await
             .unwrap(),
         "a reclaimed job's old token must not complete"
@@ -1396,7 +1411,10 @@ async fn a_reclaimed_jobs_old_lease_token_can_neither_renew_nor_settle() {
     );
     assert!(
         control
-            .complete_fetch(&fresh, "feedface0000000000000000000000000000feed")
+            .complete_fetch(
+                &fresh,
+                &common::oid("feedface0000000000000000000000000000feed")
+            )
             .await
             .unwrap(),
         "the live lease holder's completion must apply after renewing"
@@ -1429,7 +1447,10 @@ async fn index_lease_renewal_is_fenced_the_same_way() {
         .expect("claimable");
     assert!(
         control
-            .complete_fetch(&fetch, "feedface0000000000000000000000000000feed")
+            .complete_fetch(
+                &fetch,
+                &common::oid("feedface0000000000000000000000000000feed")
+            )
             .await
             .unwrap()
     );
@@ -1462,7 +1483,7 @@ async fn index_lease_renewal_is_fenced_the_same_way() {
                 yg_control::ShardRecord {
                     revision: "stale-rev-syntactic-v0",
                     manifest_key: "stale/manifest",
-                    commit_sha: "feedface0000000000000000000000000000feed",
+                    commit_sha: &common::oid("feedface0000000000000000000000000000feed"),
                     provenance_level: "syntactic",
                     node_count: 0,
                     edge_count: 0,

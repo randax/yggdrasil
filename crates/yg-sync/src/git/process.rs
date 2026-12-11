@@ -3,7 +3,6 @@
 use std::path::Path;
 use std::time::Duration;
 
-use anyhow::Context;
 use base64::Engine;
 
 use crate::forge::GitAuth;
@@ -51,7 +50,7 @@ pub(super) const GIT_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// The git subcommands this crate runs, named in failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GitOperation {
+pub enum GitOperation {
     CatFile,
     Clone,
     Config,
@@ -85,12 +84,51 @@ impl std::fmt::Display for GitOperation {
     }
 }
 
-/// Git ran and rejected the operation, as distinct from a launch or timeout failure.
+/// Git ran and did not succeed, as distinct from a launch or timeout failure.
 #[derive(Debug, thiserror::Error)]
 #[error("git {operation} failed: {diagnostic}")]
-pub(crate) struct GitExitError {
+pub struct GitExitError {
     operation: GitOperation,
+    /// `None` when a signal ended git before it could exit.
+    code: Option<i32>,
     diagnostic: String,
+}
+
+impl GitExitError {
+    /// Whether git ran to completion and exited with a failure code of
+    /// its own — its verdict on the operation, not a kill.
+    pub(crate) fn exited_with_code(&self) -> bool {
+        self.code.is_some()
+    }
+
+    /// Git's stderr, in the C locale.
+    pub(crate) fn diagnostic(&self) -> &str {
+        &self.diagnostic
+    }
+}
+
+/// Why one git invocation produced no output.
+#[derive(Debug, thiserror::Error)]
+pub enum GitRunError {
+    #[error(
+        "git {operation} still running after {} hours; killed (hung filesystem?)",
+        GIT_TIMEOUT.as_secs() / 3600
+    )]
+    TimedOut { operation: GitOperation },
+    #[error("running git (is it installed on this worker?)")]
+    Launch(#[source] std::io::Error),
+    #[error(transparent)]
+    Exit(#[from] GitExitError),
+}
+
+impl GitRunError {
+    /// The failure, when git itself ran and reported one.
+    pub(crate) fn exit(&self) -> Option<&GitExitError> {
+        match self {
+            Self::Exit(exit) => Some(exit),
+            Self::TimedOut { .. } | Self::Launch(_) => None,
+        }
+    }
 }
 
 /// One non-interactive git invocation, run to completion for its stdout.
@@ -165,20 +203,16 @@ impl<'a> GitRun<'a> {
         cmd
     }
 
-    pub(crate) async fn run(self) -> anyhow::Result<String> {
+    pub(crate) async fn run(self) -> Result<String, GitRunError> {
         let operation = self.operation;
         let out = tokio::time::timeout(GIT_TIMEOUT, output(self.command(), self.stdin))
             .await
-            .map_err(|_| {
-                anyhow::anyhow!(
-                    "git {operation} still running after {} hours; killed (hung filesystem?)",
-                    GIT_TIMEOUT.as_secs() / 3600
-                )
-            })?
-            .context("running git (is it installed on this worker?)")?;
+            .map_err(|_| GitRunError::TimedOut { operation })?
+            .map_err(GitRunError::Launch)?;
         if !out.status.success() {
             return Err(GitExitError {
                 operation,
+                code: out.status.code(),
                 diagnostic: String::from_utf8_lossy(&out.stderr).trim().into(),
             }
             .into());

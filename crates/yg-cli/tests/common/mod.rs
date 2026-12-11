@@ -15,6 +15,11 @@ pub const TEST_CURSOR_SECRET: &[u8] = b"issue-63-stable-test-cursor-secret";
 
 pub const DEV_POSTGRES: &str = "postgres://yggdrasil:yggdrasil@localhost:5432";
 
+/// A commit id as the control plane and Shard store take it.
+pub fn oid(sha: &str) -> yg_oid::ObjectId {
+    yg_oid::ObjectId::try_from(sha).expect("a full lowercase git object id")
+}
+
 /// Each test boots against its own freshly created database so tests are
 /// independent and re-runnable.
 pub async fn boot_test_server() -> RunningServer {

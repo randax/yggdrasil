@@ -5,9 +5,7 @@ use std::time::Duration;
 
 use yg_oid::ObjectId;
 
-/// Why a checkout could not be materialized. Whether the mirror itself is
-/// to blame is never read off this error: the caller asks git to check
-/// the mirror instead.
+/// Why a checkout could not be materialized.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum TreeExtractionError {
     #[error("running {program} (is it installed on this worker?): {source}")]
@@ -24,24 +22,54 @@ pub(crate) enum TreeExtractionError {
     )]
     TimedOut { commit: ObjectId },
     /// `git archive` rejected the tree while tar was content.
-    #[error("archiving {commit}: git archive failed: {diagnostic}")]
+    #[error("archiving {commit}: git archive failed: {}", .archive.diagnostic)]
     Archive {
         commit: ObjectId,
-        diagnostic: String,
+        archive: ArchiveFailure,
     },
-    /// tar failed. When git complained too, its diagnostic is kept: a
-    /// corrupt object truncates the archive, and tar then fails as well.
-    #[error("unpacking the checkout failed: {tar}{}", git_said(.archive.as_deref()))]
+    /// tar failed. When git failed too, how it ended is kept: a corrupt
+    /// object truncates the archive, and tar then fails as well.
+    #[error("unpacking the checkout failed: {tar}{}", git_said(.archive.as_ref()))]
     Unpack {
         tar: String,
-        archive: Option<String>,
+        archive: Option<ArchiveFailure>,
     },
 }
 
-fn git_said(archive: Option<&str>) -> String {
-    archive.map_or_else(String::new, |diagnostic| {
-        format!(" (git archive: {diagnostic})")
-    })
+/// How an unsuccessful `git archive` ended.
+#[derive(Debug)]
+pub(crate) struct ArchiveFailure {
+    /// `None` when a signal ended git — as the closed pipe of a tar that
+    /// died first does.
+    exit_code: Option<i32>,
+    diagnostic: String,
+}
+
+impl TreeExtractionError {
+    /// Whether `git archive` itself rejected the tree: it ran to an exit
+    /// code of its own. A failure that belongs to tar leaves git killed
+    /// by the closed pipe, or successful.
+    pub(crate) fn git_rejected_local_read(&self) -> bool {
+        match self {
+            Self::Archive { archive, .. }
+            | Self::Unpack {
+                archive: Some(archive),
+                ..
+            } => archive.exit_code.is_some(),
+            Self::Unpack { archive: None, .. }
+            | Self::Launch { .. }
+            | Self::Wait(_)
+            | Self::TimedOut { .. } => false,
+        }
+    }
+}
+
+fn git_said(archive: Option<&ArchiveFailure>) -> String {
+    archive
+        .filter(|archive| !archive.diagnostic.is_empty())
+        .map_or_else(String::new, |archive| {
+            format!(" (git archive: {})", archive.diagnostic)
+        })
 }
 
 /// Maximum time for materializing a checkout. Both `git archive` and `tar`
@@ -126,23 +154,24 @@ async fn extract_tree_pipeline(
         }
     )
     .map_err(TreeExtractionError::Wait)?;
-    let archive_stderr = String::from_utf8_lossy(&archive.stderr);
-    let archive_stderr = archive_stderr.trim();
+    let archive_failure = (!archive.status.success()).then(|| ArchiveFailure {
+        exit_code: archive.status.code(),
+        diagnostic: String::from_utf8_lossy(&archive.stderr).trim().to_owned(),
+    });
     // tar's verdict first: when tar dies (disk full, unwritable dest),
     // git takes an EPIPE and "fails" with nothing on stderr — blaming
     // git would hide the actual cause.
     if !unpack.status.success() {
-        let git_complained = !archive.status.success() && !archive_stderr.is_empty();
         return Err(TreeExtractionError::Unpack {
             tar: String::from_utf8_lossy(&unpack.stderr).trim().to_owned(),
-            archive: git_complained.then(|| archive_stderr.to_owned()),
+            archive: archive_failure,
         });
     }
-    if !archive.status.success() {
-        return Err(TreeExtractionError::Archive {
+    match archive_failure {
+        Some(archive) => Err(TreeExtractionError::Archive {
             commit: commit.clone(),
-            diagnostic: archive_stderr.to_owned(),
-        });
+            archive,
+        }),
+        None => Ok(()),
     }
-    Ok(())
 }

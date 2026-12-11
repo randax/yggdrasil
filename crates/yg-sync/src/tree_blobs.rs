@@ -1,7 +1,10 @@
 //! Materialize the blobs of one commit in a worker's local mirror.
 //!
 //! All object discovery is local: only the explicit, batched request for
-//! missing blobs — and the full refetch behind it — may contact a remote.
+//! missing blobs — and the full refetch behind a refused one — may
+//! contact a remote.
+
+mod refusal;
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -10,7 +13,8 @@ use yg_control::{JobStage, StageRecorder, StageTimer};
 use yg_oid::{InvalidObjectId, ObjectId};
 
 use crate::forge::GitAuth;
-use crate::git::{GitOperation, GitRun, MirrorSource, refetch_unfiltered};
+use crate::git::{GitOperation, GitRun, GitRunError, MirrorSource, refetch_unfiltered};
+use refusal::remote_refuses_wants;
 
 /// Distinguish a failure to inspect the local mirror from a failure of the
 /// explicit network request; the caller must not condemn a mirror merely
@@ -29,12 +33,29 @@ pub enum BlobHydrationError {
     CommitUnfetchable { commit: ObjectId, missing: usize },
 }
 
+impl BlobHydrationError {
+    /// Whether git itself rejected a local read of the mirror: it ran to
+    /// an exit code of its own. A git that was killed, timed out or never
+    /// started says nothing about the mirror, and neither does the
+    /// network request.
+    pub fn git_rejected_local_read(&self) -> bool {
+        match self {
+            Self::Inspect(TreeInspectionError::Git(error)) => error
+                .exit()
+                .is_some_and(crate::git::GitExitError::exited_with_code),
+            Self::Inspect(TreeInspectionError::Output(_))
+            | Self::Fetch(_)
+            | Self::CommitUnfetchable { .. } => false,
+        }
+    }
+}
+
 /// Why the mirror's own account of a tree could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum TreeInspectionError {
     /// Git could not run, or ran and rejected the read.
-    #[error("{0:#}")]
-    Git(#[source] anyhow::Error),
+    #[error(transparent)]
+    Git(#[from] GitRunError),
     /// Git exited cleanly but printed something other than what it was
     /// asked for.
     #[error(transparent)]
@@ -44,8 +65,9 @@ pub enum TreeInspectionError {
 /// Bring every blob of `commit`'s tree into the mirror, which the caller
 /// must hold locked. Blobs already present cost no network call, so full
 /// mirrors normally do none. Missing blobs are requested in one batch;
-/// when the remote refuses that request the mirror is refetched whole
-/// and stays a full mirror from then on.
+/// only when the remote refuses to serve those ids is the mirror
+/// refetched whole, staying a full mirror from then on. Any other
+/// failure of the batch is returned as it is.
 pub async fn hydrate_tree_blobs(
     mirror: &Path,
     commit: &ObjectId,
@@ -75,8 +97,10 @@ pub async fn hydrate_tree_blobs(
 /// A server may serve filtered packs yet refuse wants for objects it did
 /// not advertise (protocol v0/v1 without `uploadpack.allowAnySHA1InWant`),
 /// and would refuse identically on every retry. Blobs then only arrive
-/// with a branch, so fetch the branches unfiltered. A remote that is
-/// simply unreachable fails the refetch too, and that error is returned.
+/// with a branch, so fetch the branches unfiltered. Every other failure
+/// — an unreachable remote, a rate limit, a stalled transfer — is
+/// transient and returned unchanged: an unfiltered refetch downloads
+/// every branch's blob history and makes the mirror permanently full.
 async fn fetch_with_full_fallback(
     mirror: &Path,
     missing: &[ObjectId],
@@ -87,10 +111,13 @@ async fn fetch_with_full_fallback(
     let Err(error) = fetch_blobs(mirror, missing, source.auth).await else {
         return Ok(());
     };
+    if !remote_refuses_wants(&error) {
+        return Err(error.into());
+    }
     tracing::warn!(
         clone_url = %source.clone_url,
-        error = format!("{error:#}"),
-        "the remote did not serve the requested blobs; refetching the mirror without a blob filter"
+        %error,
+        "the remote refuses requests for individual blobs; refetching the mirror without a blob filter"
     );
     refetch_unfiltered(mirror, source).await
 }
@@ -100,7 +127,7 @@ async fn fetch_blobs(
     mirror: &Path,
     blobs: &[ObjectId],
     auth: Option<&GitAuth>,
-) -> anyhow::Result<()> {
+) -> Result<(), GitRunError> {
     // Git's own lazy fetching uses the same negotiation algorithm, which
     // avoids expensive commit-graph negotiation when requesting blob ids
     // directly. Our clones have one promisor remote, origin.
@@ -136,8 +163,7 @@ async fn inspect_missing_blobs(
     ];
     let tree = GitRun::in_mirror(mirror, GitOperation::LsTree, &args)
         .run()
-        .await
-        .map_err(TreeInspectionError::Git)?;
+        .await?;
     let ids = tree_blob_ids(&tree)?;
     if ids.is_empty() {
         return Ok(Vec::new());
@@ -146,8 +172,7 @@ async fn inspect_missing_blobs(
     let checked = GitRun::in_mirror(mirror, GitOperation::CatFile, &args)
         .stdin(&oid_input(&ids))
         .run()
-        .await
-        .map_err(TreeInspectionError::Git)?;
+        .await?;
     Ok(missing_blob_ids(&ids, &checked)?)
 }
 

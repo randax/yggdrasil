@@ -414,6 +414,10 @@ mod tests {
         bytes
     }
 
+    fn test_commit() -> yg_oid::ObjectId {
+        yg_oid::ObjectId::try_from("a".repeat(40)).expect("a valid object id")
+    }
+
     async fn fuzzy_fixture_result(
         names: &[&str],
         query: &str,
@@ -440,7 +444,7 @@ mod tests {
         let published = yg_shard::write_shard(
             store.as_ref(),
             TEST_REPO_ID,
-            query,
+            &test_commit(),
             yg_shard::Graph {
                 nodes,
                 edges: Vec::new(),
@@ -529,7 +533,7 @@ mod tests {
         let published = yg_shard::write_shard(
             store.as_ref(),
             TEST_REPO_ID,
-            "unique-fuzzy",
+            &test_commit(),
             yg_shard::Graph {
                 nodes: vec![graph_node.clone()],
                 edges: Vec::new(),

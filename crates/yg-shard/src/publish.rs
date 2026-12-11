@@ -152,7 +152,7 @@ pub async fn probe_object_store(store: &dyn ObjectStore) -> anyhow::Result<()> {
 pub async fn published_shard(
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
 ) -> anyhow::Result<Option<PublishedShard>> {
     let revision = syntactic_revision(commit);
     let manifest_key = manifest_key(repo_id, &revision);
@@ -170,7 +170,7 @@ pub async fn published_shard(
     // manifest that disagrees — bucket aliasing across deployments, a
     // manual repair gone wrong — must not have its contents recorded as
     // this revision's.
-    if manifest.commit != commit
+    if &manifest.commit != commit
         || manifest.pass != SYNTACTIC_PASS
         || manifest.schema_version != SCHEMA_VERSION
     {
@@ -224,7 +224,7 @@ pub async fn published_shard(
 pub async fn publish_shard(
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
     prepared: PreparedShard,
 ) -> anyhow::Result<PublishedShard> {
     let revision = syntactic_revision(commit);
@@ -317,14 +317,14 @@ pub async fn publish_shard(
         let id = HistoryFactsId {
             repo_id,
             revision: revision.clone(),
-            head: ObjectId::try_from(commit)?,
+            head: commit.clone(),
         };
         write_history_facts(store, id, facts).await?;
     }
 
     let manifest = Manifest {
         schema_version: SCHEMA_VERSION,
-        commit: commit.to_string(),
+        commit: commit.clone(),
         pass: SYNTACTIC_PASS.to_string(),
         counts,
         segments: BTreeMap::from([
@@ -365,7 +365,7 @@ pub async fn publish_shard(
 pub async fn write_shard(
     store: &dyn ObjectStore,
     repo_id: i64,
-    commit: &str,
+    commit: &ObjectId,
     graph: Graph,
     search_docs: Vec<SearchDoc>,
 ) -> anyhow::Result<PublishedShard> {

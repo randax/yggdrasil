@@ -73,6 +73,10 @@ fn commit_as(
     git(repo, &[], &["rev-parse", "HEAD"])
 }
 
+fn oid(sha: &str) -> yg_oid::ObjectId {
+    yg_oid::ObjectId::try_from(sha).unwrap()
+}
+
 #[tokio::test]
 async fn one_commit_yields_a_commit_a_contributor_and_authored_plus_touches_edges() {
     let (_root, repo) = init_repo();
@@ -84,7 +88,7 @@ async fn one_commit_yields_a_commit_a_contributor_and_authored_plus_touches_edge
         "add foo",
         &[("foo.go", "package main\n")],
     );
-    let graph = yg_index::extract_history(&repo.join(".git"), &sha)
+    let graph = yg_index::extract_history(&repo.join(".git"), &oid(&sha))
         .await
         .expect("history extraction must handle a plain repo");
 
@@ -156,7 +160,7 @@ async fn a_crafted_commit_subject_cannot_inject_forged_commits_or_contributors()
         &[("foo.go", "package main\n")],
     );
 
-    let graph = yg_index::extract_history(&repo.join(".git"), &sha)
+    let graph = yg_index::extract_history(&repo.join(".git"), &oid(&sha))
         .await
         .unwrap();
 
@@ -245,7 +249,7 @@ async fn contributors_dedup_by_email_and_touches_only_reach_current_files() {
     let _ = c3; // c3 is the pre-rm content commit; the rm commit follows.
     let head = git(&repo, &[], &["rev-parse", "HEAD"]);
 
-    let graph = yg_index::extract_history(&repo.join(".git"), &head)
+    let graph = yg_index::extract_history(&repo.join(".git"), &oid(&head))
         .await
         .unwrap();
 
@@ -330,7 +334,7 @@ async fn an_authorless_commit_is_ingested_without_a_contributor() {
         &[("foo.go", "package main\n")],
     );
 
-    let graph = yg_index::extract_history(&repo.join(".git"), &sha)
+    let graph = yg_index::extract_history(&repo.join(".git"), &oid(&sha))
         .await
         .unwrap();
 
@@ -377,7 +381,7 @@ async fn extraction_errors_when_git_log_cannot_resolve_the_commit() {
     );
     let unresolvable = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
 
-    let result = yg_index::extract_history(&repo.join(".git"), unresolvable).await;
+    let result = yg_index::extract_history(&repo.join(".git"), &oid(unresolvable)).await;
 
     assert!(
         result.is_err(),
@@ -445,7 +449,9 @@ async fn blobless_history_walk_keeps_all_file_contents_missing() {
         }
     };
     assert_blobs_missing();
-    let graph = yg_index::extract_history(&mirror, &head).await.unwrap();
+    let graph = yg_index::extract_history(&mirror, &oid(&head))
+        .await
+        .unwrap();
     assert!(
         graph
             .nodes

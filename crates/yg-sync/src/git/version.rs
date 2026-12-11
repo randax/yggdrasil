@@ -11,8 +11,9 @@ pub struct GitVersion {
 }
 
 impl GitVersion {
-    /// The first release with `--no-lazy-fetch`, which every local read
-    /// of a blobless mirror relies on.
+    /// The oldest git workers run on: every local read of a blobless
+    /// mirror relies on `--no-lazy-fetch` and `GIT_NO_LAZY_FETCH`, and
+    /// this release has both.
     pub const MINIMUM: Self = Self {
         major: 2,
         minor: 45,
@@ -23,7 +24,7 @@ impl GitVersion {
     /// (`2.54.0 (Apple Git-157)`, `2.47.2.windows.1`, `2.46.0-rc1`);
     /// only the leading numeric components matter, and a missing patch
     /// level counts as zero.
-    pub fn parse(output: &str) -> Result<Self, GitVersionError> {
+    pub(crate) fn parse(output: &str) -> Result<Self, GitVersionError> {
         let unrecognized = || GitVersionError::Unrecognized(output.trim().into());
         let version = output
             .trim()
@@ -49,7 +50,7 @@ impl std::fmt::Display for GitVersion {
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum GitVersionError {
+pub(crate) enum GitVersionError {
     #[error("could not read a version from `git --version` output {0:?}")]
     Unrecognized(Box<str>),
     #[error(

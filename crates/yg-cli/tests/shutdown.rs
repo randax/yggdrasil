@@ -155,7 +155,10 @@ async fn released_index_lease_is_immediately_reclaimable_and_stays_fenced() {
         .unwrap()
         .expect("fetch job must be claimable");
     control
-        .complete_fetch(&fetch, "feedface0000000000000000000000000000feed")
+        .complete_fetch(
+            &fetch,
+            &common::oid("feedface0000000000000000000000000000feed"),
+        )
         .await
         .unwrap();
 

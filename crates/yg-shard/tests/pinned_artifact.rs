@@ -15,6 +15,12 @@ use yg_shard::{
 
 const REPO: i64 = 71;
 
+/// A valid commit id standing in for a fixture's label.
+fn commit_for(label: &str) -> yg_oid::ObjectId {
+    use sha2::Digest;
+    yg_oid::ObjectId::try_from(hex::encode(sha2::Sha256::digest(label))).unwrap()
+}
+
 async fn publish(store: &dyn ObjectStore, label: &str) -> String {
     let nodes = (0..25)
         .map(|index| Node::file(&format!("{label}/{index:04}.rs")))
@@ -32,7 +38,7 @@ async fn publish(store: &dyn ObjectStore, label: &str) -> String {
         path: Some(format!("{label}.md")),
         content: label.to_string(),
     }];
-    write_shard(store, REPO, label, graph, docs)
+    write_shard(store, REPO, &commit_for(label), graph, docs)
         .await
         .expect("publish fixture")
         .revision
