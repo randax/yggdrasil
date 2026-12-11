@@ -16,8 +16,9 @@ pub use types::{
     SearchTarget, SearchTargetProvenance, SearchWireResponse, ShardRevision,
 };
 
-/// The `mode` values the `search` tool schema advertises.
-pub const SEARCH_MODE_VALUES: &[&str] = &["lexical", "semantic", "hybrid"];
+/// The modes `search` advertises in its input schema: exactly the ones
+/// it accepts. Semantic and hybrid join the list when embeddings ship.
+pub const SEARCH_MODE_VALUES: &[&str] = &["lexical"];
 
 /// The deepest a search cursor may page and each repository may rank.
 const MAX_SEARCH_WINDOW: usize = 1000;
@@ -89,7 +90,7 @@ pub(crate) async fn search<R: ShardResolver + 'static>(
         }
     };
 
-    if mode != "lexical" {
+    if !is_supported(&mode) {
         return Err(VerbError::BadRequest(format!(
             "search mode {mode:?} is not available; only \"lexical\" is supported (semantic and hybrid arrive with embeddings)"
         )));
@@ -141,9 +142,28 @@ pub(crate) async fn search<R: ShardResolver + 'static>(
     Ok(SearchResponse { hits: page, next })
 }
 
+fn is_supported(mode: &SearchMode) -> bool {
+    match mode {
+        SearchMode::Lexical => true,
+        SearchMode::Unknown(_) => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_advertised_modes_are_exactly_the_accepted_ones() {
+        let unadvertised = ["semantic", "hybrid", "future-mode"];
+        for mode in SEARCH_MODE_VALUES.iter().copied().chain(unadvertised) {
+            assert_eq!(
+                SEARCH_MODE_VALUES.contains(&mode),
+                is_supported(&SearchMode::from(mode.to_string())),
+                "{mode}"
+            );
+        }
+    }
 
     fn test_cursors() -> CursorCodec {
         CursorCodec::new(
