@@ -115,6 +115,8 @@ mod tests {
         assert!(text.contains("yggdrasil_index_history_walks_total{mode=\"incremental\"} 0"));
         assert!(text.contains("yggdrasil_index_history_walks_total{mode=\"reused\"} 0"));
         assert!(text.contains("yggdrasil_index_history_commits_walked_total 0"));
+        assert!(text.contains("yggdrasil_index_file_extractions_total{source=\"parsed\"} 0"));
+        assert!(text.contains("yggdrasil_index_file_extractions_total{source=\"cached\"} 0"));
         assert!(text.ends_with("# EOF\n"));
     }
 }

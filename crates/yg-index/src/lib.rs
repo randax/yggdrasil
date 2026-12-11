@@ -1,5 +1,6 @@
 //! Tree-sitter syntactic indexing, history ingestion, and worker orchestration.
 
+mod extraction_cache;
 mod gc;
 mod history;
 mod history_build;

@@ -1,0 +1,3 @@
+import { Widget } from "@acme/widget";
+export function target() { return <Widget />; }
+export function outer() { function inner() { target(); new target(); } return <div />; }

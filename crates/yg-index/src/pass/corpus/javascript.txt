@@ -1,0 +1,5 @@
+import { format } from "@acme/format";
+function target() {}
+function outer() { function inner() { target(); new target(); } }
+const topLevel = () => target();
+class Widget { render() { return format("widget"); } }

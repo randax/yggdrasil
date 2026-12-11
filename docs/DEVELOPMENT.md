@@ -208,6 +208,15 @@ These process-local counters and the history stage timing distinguish
 incremental history from a full walk (for example, on the first index or
 after a history rewrite).
 
+`yggdrasil_index_file_extractions_total{source="parsed"|"cached"}` counts
+syntactic file extractions by source. Both series start at zero. When its
+syntactic pass completes, the job adds one count per parsed or cache-served
+source file, even if it later fails to publish. Unchanged files and identical
+content moved to a different path can reuse the worker-local extraction cache.
+The `parse` stage includes the cache lookups and materialisation; resolution
+still runs over the complete current tree. A publication fast path that skips the
+syntactic pass does not increment this counter.
+
 Shard-cache corruption remains `yggdrasil_shard_cache_evictions_total`; LRU
 capacity removals use the distinct
 `yggdrasil_shard_cache_capacity_evictions_total` counter so dashboards do not

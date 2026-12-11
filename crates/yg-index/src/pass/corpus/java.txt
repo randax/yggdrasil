@@ -1,0 +1,3 @@
+import gadgets.Widget;
+class Target { static void target() {} }
+class Outer { int value = 2; void outer() { class Inner { void inner() { target(); new Target(); } } } }

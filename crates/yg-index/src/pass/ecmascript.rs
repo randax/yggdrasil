@@ -1,86 +1,41 @@
-use std::collections::HashMap;
-
-use yg_shard::Graph;
-
-use crate::resolve::{
-    SimpleCall, SimpleExtractionCtx, SimpleFileFacts, SimpleImport, SimpleLanguageTag, site,
+use super::extraction::{
+    LocalSymbolRef, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
 use super::{
-    ExtractedFacts, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
-    extract_simple_language, field_text, mint_symbol, simple_expression_name,
+    FileExtraction, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
+    extract_simple_language, field_text, simple_expression_name,
 };
 
-pub(super) fn extract_typescript(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
-    extract_ecmascript(root, path, file_id, source, graph)
+pub(super) fn extract_typescript(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
+    extract_ecmascript(root, source)
 }
 
-pub(super) fn extract_tsx(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
-    extract_ecmascript(root, path, file_id, source, graph)
+pub(super) fn extract_tsx(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
+    extract_ecmascript(root, source)
 }
 
-pub(super) fn extract_javascript(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
-    extract_ecmascript(root, path, file_id, source, graph)
+pub(super) fn extract_javascript(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
+    extract_ecmascript(root, source)
 }
 
-fn extract_ecmascript(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
+fn extract_ecmascript(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
     extract_simple_language(
         root,
-        path,
-        file_id,
         source,
-        graph,
         SimpleLanguageTag::EcmaScript,
         SimpleLanguage {
             imports: extract_ecmascript_imports,
-            collect: |declaration, context: &mut SimpleExtractionCtx<'_, '_>| {
-                collect_ecmascript_top_level_declaration(
-                    declaration,
-                    context.source,
-                    context.path,
-                    context.file_id,
-                    context.graph,
-                    context.id_uses,
-                    context.facts,
-                );
-            },
+            collect: collect_ecmascript_top_level_declaration,
         },
     )
 }
 
 fn collect_ecmascript_top_level_declaration(
     declaration: tree_sitter::Node<'_>,
-    source: &[u8],
-    path: &str,
-    file_id: &str,
-    graph: &mut Graph,
-    id_uses: &mut HashMap<String, u32>,
-    facts: &mut SimpleFileFacts,
+    ctx: &mut SimpleExtractionCtx<'_, '_>,
 ) {
+    let source = ctx.source;
     match declaration.kind() {
         "function_declaration"
         | "generator_function_declaration"
@@ -89,42 +44,26 @@ fn collect_ecmascript_top_level_declaration(
             let Some(name) = field_text(declaration, "name", source) else {
                 return;
             };
-            let id = mint_symbol(path, file_id, name, id_uses, graph);
-            facts.declarations.push((name.to_string(), id.clone()));
-            collect_ecmascript_calls(declaration, source, &id, path, &mut facts.calls);
+            let id = ctx.symbols.declare(name);
+            ctx.facts.declarations.push((name.to_string(), id.clone()));
+            collect_ecmascript_calls(declaration, source, &id, &mut ctx.facts.calls);
         }
         "interface_declaration" => {
             let Some(name) = field_text(declaration, "name", source) else {
                 return;
             };
-            let id = mint_symbol(path, file_id, name, id_uses, graph);
-            facts.declarations.push((name.to_string(), id));
-            let mut ctx = SimpleExtractionCtx {
-                source,
-                path,
-                file_id,
-                graph,
-                id_uses,
-                facts,
-            };
-            collect_ecmascript_interface_methods(declaration, name, &mut ctx);
+            let id = ctx.symbols.declare(name);
+            ctx.facts.declarations.push((name.to_string(), id));
+            collect_ecmascript_interface_methods(declaration, name, ctx);
         }
         "class_declaration" | "abstract_class_declaration" => {
             let Some(name) = field_text(declaration, "name", source) else {
                 return;
             };
-            let id = mint_symbol(path, file_id, name, id_uses, graph);
-            facts.declarations.push((name.to_string(), id.clone()));
-            collect_ecmascript_calls(declaration, source, &id, path, &mut facts.calls);
-            let mut ctx = SimpleExtractionCtx {
-                source,
-                path,
-                file_id,
-                graph,
-                id_uses,
-                facts,
-            };
-            collect_ecmascript_class_methods(declaration, name, &mut ctx);
+            let id = ctx.symbols.declare(name);
+            ctx.facts.declarations.push((name.to_string(), id.clone()));
+            collect_ecmascript_calls(declaration, source, &id, &mut ctx.facts.calls);
+            collect_ecmascript_class_methods(declaration, name, ctx);
         }
         "lexical_declaration" | "variable_declaration" => {
             if has_ecmascript_variable_owner_ancestor(declaration) {
@@ -144,9 +83,9 @@ fn collect_ecmascript_top_level_declaration(
                 let Some(name) = name_node.utf8_text(source).ok() else {
                     continue;
                 };
-                let id = mint_symbol(path, file_id, name, id_uses, graph);
-                facts.declarations.push((name.to_string(), id.clone()));
-                collect_ecmascript_calls(declarator, source, &id, path, &mut facts.calls);
+                let id = ctx.symbols.declare(name);
+                ctx.facts.declarations.push((name.to_string(), id.clone()));
+                collect_ecmascript_calls(declarator, source, &id, &mut ctx.facts.calls);
             }
         }
         _ => {}
@@ -173,9 +112,9 @@ fn collect_ecmascript_class_methods(
             continue;
         }
         let qualified = format!("{class_name}.{name}");
-        let id = mint_symbol(ctx.path, ctx.file_id, &qualified, ctx.id_uses, ctx.graph);
+        let id = ctx.symbols.declare(&qualified);
         ctx.facts.declarations.push((name.to_string(), id.clone()));
-        collect_ecmascript_calls(item, ctx.source, &id, ctx.path, &mut ctx.facts.calls);
+        collect_ecmascript_calls(item, ctx.source, &id, &mut ctx.facts.calls);
     }
 }
 
@@ -199,7 +138,7 @@ fn collect_ecmascript_interface_methods(
             continue;
         }
         let qualified = format!("{interface_name}.{name}");
-        let id = mint_symbol(ctx.path, ctx.file_id, &qualified, ctx.id_uses, ctx.graph);
+        let id = ctx.symbols.declare(&qualified);
         ctx.facts.declarations.push((name.to_string(), id));
     }
 }
@@ -208,11 +147,7 @@ fn clean_property_name(name: &str) -> &str {
     name.trim_matches(['"', '\''])
 }
 
-fn extract_ecmascript_imports(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    source: &[u8],
-) -> Vec<SimpleImport> {
+fn extract_ecmascript_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec<SimpleImport> {
     descendants_of_kind(root, "import_statement")
         .into_iter()
         .filter_map(|statement| {
@@ -224,7 +159,7 @@ fn extract_ecmascript_imports(
             }
             Some(SimpleImport {
                 path: import_path,
-                location: site(path, statement),
+                location: site(statement),
             })
         })
         .collect()
@@ -233,8 +168,7 @@ fn extract_ecmascript_imports(
 fn collect_ecmascript_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &str,
-    path: &str,
+    caller_id: &LocalSymbolRef,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in descendants_of_kind_before(
@@ -249,9 +183,9 @@ fn collect_ecmascript_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.to_string(),
+            caller_id: caller_id.clone(),
             callee: callee.to_string(),
-            location: site(path, call),
+            location: site(call),
         });
     }
     for call in descendants_of_kind_before(
@@ -266,9 +200,9 @@ fn collect_ecmascript_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.to_string(),
+            caller_id: caller_id.clone(),
             callee: callee.to_string(),
-            location: site(path, call),
+            location: site(call),
         });
     }
 }

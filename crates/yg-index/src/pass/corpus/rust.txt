@@ -1,0 +1,6 @@
+use widgets::Widget;
+use crate::helper;
+struct Thing;
+impl Thing { fn render(&self) { helper(); } }
+fn target() {}
+fn outer() { fn inner() { target(); } }

@@ -10,9 +10,10 @@ use yg_sync::forge::GitAuth;
 use yg_sync::{BlobHydrationError, GitExitError};
 
 use crate::Metrics;
+use crate::extraction_cache::DirectoryCache;
 use crate::history::merge_history;
 use crate::history_build::build_history;
-use crate::pass::{PassProgress, PassRecording, timed_syntactic_pass};
+use crate::pass::{PassProgress, PassRecording, timed_syntactic_pass_cached};
 use crate::shard_lifecycle::{
     Publication, PublicationSettlement, publish_revision, settle_publication,
 };
@@ -225,15 +226,21 @@ impl IndexWorker {
             .await?
         };
         let (mut graph, search_docs) = {
-            let dest = checkout.path().to_path_buf();
+            let git_cache = self.git_cache.clone();
+            let repo_id = job.repo_id;
             let progress = Arc::new(PassProgress::default());
             let recording = PassRecording::new(&progress, recorder);
             let task_progress = progress.clone();
-            let (graph, docs, timings) =
-                tokio::task::spawn_blocking(move || timed_syntactic_pass(&dest, &task_progress))
-                    .await
-                    .context("syntactic pass task panicked")??;
+            let (graph, docs, timings, extractions) = tokio::task::spawn_blocking(move || {
+                let mut cache = DirectoryCache::for_repo(&git_cache, repo_id);
+                // Keep the checkout alive even if the async waiter is
+                // cancelled and the blocking pass finishes detached.
+                timed_syntactic_pass_cached(checkout.path(), &task_progress, &mut cache)
+            })
+            .await
+            .context("syntactic pass task panicked")??;
             recording.complete(timings);
+            self.metrics.record_extractions(extractions);
             (graph, docs)
         };
         // Fold history in once the syntactic File nodes exist — they are

@@ -1,0 +1,7 @@
+import { format } from "@acme/format";
+export const MAX_WIDGETS = 12;
+export interface Renderable { render(): string; }
+export type WidgetId = string;
+export enum WidgetState { Ready }
+export class Widget { render(): string { return format("widget"); } }
+export function buildWidget(): Widget { return new Widget(); }

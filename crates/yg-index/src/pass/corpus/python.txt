@@ -1,0 +1,10 @@
+import widgets
+from gadgets import helper
+class Widget:
+    def render(self):
+        helper()
+def target():
+    pass
+def outer():
+    def inner():
+        target()

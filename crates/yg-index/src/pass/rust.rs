@@ -1,25 +1,16 @@
-use yg_shard::Graph;
-
-use crate::resolve::{SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site};
-
-use super::{
-    ExtractedFacts, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
-    extract_simple_language, field_text, first_of_kind, mint_symbol, simple_expression_name,
+use super::extraction::{
+    LocalSymbolRef, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
-pub(super) fn extract_rust(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
+use super::{
+    FileExtraction, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
+    extract_simple_language, field_text, first_of_kind, simple_expression_name,
+};
+
+pub(super) fn extract_rust(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
     extract_simple_language(
         root,
-        path,
-        file_id,
         source,
-        graph,
         SimpleLanguageTag::Rust,
         SimpleLanguage {
             imports: extract_rust_imports,
@@ -33,13 +24,7 @@ pub(super) fn extract_rust(
                         };
                         let symbol_name =
                             rust_declaration_symbol_name(declaration, context.source, name);
-                        let id = mint_symbol(
-                            context.path,
-                            context.file_id,
-                            &symbol_name,
-                            context.id_uses,
-                            context.graph,
-                        );
+                        let id = context.symbols.declare(&symbol_name);
                         context
                             .facts
                             .declarations
@@ -48,7 +33,6 @@ pub(super) fn extract_rust(
                             declaration,
                             context.source,
                             &id,
-                            context.path,
                             &mut context.facts.calls,
                         );
                     }
@@ -95,11 +79,7 @@ fn rust_type_name<'a>(node: tree_sitter::Node<'_>, source: &'a [u8]) -> Option<&
     }
 }
 
-fn extract_rust_imports(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    source: &[u8],
-) -> Vec<SimpleImport> {
+fn extract_rust_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec<SimpleImport> {
     descendants_of_kind(root, "use_declaration")
         .into_iter()
         .filter_map(|declaration| {
@@ -114,7 +94,7 @@ fn extract_rust_imports(
             let package = rust_use_root(argument, source)?;
             Some(SimpleImport {
                 path: package.to_string(),
-                location: site(path, declaration),
+                location: site(declaration),
             })
         })
         .collect()
@@ -142,8 +122,7 @@ fn rust_use_root<'a>(node: tree_sitter::Node<'_>, source: &'a [u8]) -> Option<&'
 fn collect_rust_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &str,
-    path: &str,
+    caller_id: &LocalSymbolRef,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in
@@ -156,9 +135,9 @@ fn collect_rust_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.to_string(),
+            caller_id: caller_id.clone(),
             callee: callee.to_string(),
-            location: site(path, call),
+            location: site(call),
         });
     }
 }

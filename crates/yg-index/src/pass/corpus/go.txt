@@ -1,0 +1,9 @@
+package gadgets
+import "example.com/widgets"
+import . "example.com/other"
+type Renderer interface { Render() }
+type Widget struct { Renderer }
+func (w Widget) Render() { widgets.Format(); helper() }
+func helper() {}
+func helper() {}
+const Limit = 12

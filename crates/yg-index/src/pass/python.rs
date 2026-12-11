@@ -1,72 +1,45 @@
-use std::collections::HashMap;
-
-use yg_shard::Graph;
-
-use crate::resolve::{
-    SimpleCall, SimpleExtractionCtx, SimpleFileFacts, SimpleImport, SimpleLanguageTag, site,
+use super::extraction::{
+    LocalSymbolRef, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
 use super::{
-    ExtractedFacts, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
-    extract_simple_language, field_text, first_of_kind, mint_symbol,
+    FileExtraction, SimpleLanguage, descendants_of_kind, descendants_of_kind_before,
+    extract_simple_language, field_text, first_of_kind,
 };
 
-pub(super) fn extract_python(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
+pub(super) fn extract_python(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
     extract_simple_language(
         root,
-        path,
-        file_id,
         source,
-        graph,
         SimpleLanguageTag::Python,
         SimpleLanguage {
             imports: extract_python_imports,
-            collect: |declaration, context: &mut SimpleExtractionCtx<'_, '_>| {
-                collect_python_top_level_declaration(
-                    declaration,
-                    context.source,
-                    context.path,
-                    context.file_id,
-                    context.graph,
-                    context.id_uses,
-                    context.facts,
-                );
-            },
+            collect: collect_python_top_level_declaration,
         },
     )
 }
 
 fn collect_python_top_level_declaration(
     declaration: tree_sitter::Node<'_>,
-    source: &[u8],
-    path: &str,
-    file_id: &str,
-    graph: &mut Graph,
-    id_uses: &mut HashMap<String, u32>,
-    facts: &mut SimpleFileFacts,
+    ctx: &mut SimpleExtractionCtx<'_, '_>,
 ) {
+    let source = ctx.source;
     match declaration.kind() {
         "class_definition" => {
             let Some(name) = field_text(declaration, "name", source) else {
                 return;
             };
-            let id = mint_symbol(path, file_id, name, id_uses, graph);
-            facts.declarations.push((name.to_string(), id));
+            let id = ctx.symbols.declare(name);
+            ctx.facts.declarations.push((name.to_string(), id));
         }
         "function_definition" => {
             let Some(name) = field_text(declaration, "name", source) else {
                 return;
             };
             let symbol_name = python_function_symbol_name(declaration, source, name);
-            let id = mint_symbol(path, file_id, &symbol_name, id_uses, graph);
-            facts.declarations.push((name.to_string(), id.clone()));
-            collect_python_calls(declaration, source, &id, path, &mut facts.calls);
+            let id = ctx.symbols.declare(&symbol_name);
+            ctx.facts.declarations.push((name.to_string(), id.clone()));
+            collect_python_calls(declaration, source, &id, &mut ctx.facts.calls);
         }
         "assignment" => {
             if has_python_declaration_ancestor(declaration) {
@@ -81,9 +54,9 @@ fn collect_python_top_level_declaration(
             let Some(name) = left.utf8_text(source).ok() else {
                 return;
             };
-            let id = mint_symbol(path, file_id, name, id_uses, graph);
-            facts.declarations.push((name.to_string(), id.clone()));
-            collect_python_calls(declaration, source, &id, path, &mut facts.calls);
+            let id = ctx.symbols.declare(name);
+            ctx.facts.declarations.push((name.to_string(), id.clone()));
+            collect_python_calls(declaration, source, &id, &mut ctx.facts.calls);
         }
         _ => {}
     }
@@ -121,11 +94,7 @@ fn has_python_declaration_ancestor(node: tree_sitter::Node<'_>) -> bool {
     false
 }
 
-fn extract_python_imports(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    source: &[u8],
-) -> Vec<SimpleImport> {
+fn extract_python_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec<SimpleImport> {
     let mut imports = Vec::new();
     for statement in descendants_of_kind(root, "import_from_statement") {
         if let Some(module) =
@@ -133,7 +102,7 @@ fn extract_python_imports(
         {
             imports.push(SimpleImport {
                 path: module.to_string(),
-                location: site(path, statement),
+                location: site(statement),
             });
         }
     }
@@ -152,7 +121,7 @@ fn extract_python_imports(
             };
             imports.push(SimpleImport {
                 path: package.to_string(),
-                location: site(path, statement),
+                location: site(statement),
             });
         }
     }
@@ -162,8 +131,7 @@ fn extract_python_imports(
 fn collect_python_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &str,
-    path: &str,
+    caller_id: &LocalSymbolRef,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in descendants_of_kind_before(declaration, "call", |node| {
@@ -176,9 +144,9 @@ fn collect_python_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.to_string(),
+            caller_id: caller_id.clone(),
             callee: callee.to_string(),
-            location: site(path, call),
+            location: site(call),
         });
     }
 }

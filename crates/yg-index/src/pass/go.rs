@@ -1,28 +1,17 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
-use yg_shard::Graph;
-
-use crate::resolve::{
-    GoCall, GoEmbed, GoFileFacts, GoImport, GoMethod, GoReference, GoType, InterfaceShape, site,
+use super::extraction::{
+    GoCall, GoEmbed, GoFacts, GoImport, GoMethod, GoReference, GoType, InterfaceShape, LocalFacts,
+    LocalSymbolRef, Symbols, site,
 };
 
-use super::{
-    ExtractedFacts, descendants_of_kind, field_text, file_dir, first_of_kind, mint_symbol,
-};
+use super::{FileExtraction, descendants_of_kind, field_text, first_of_kind};
 
-/// Phase 1 for one Go file: mint its Symbols and DEFINES edges and distill
-/// the already-parsed tree into [`GoFileFacts`].
-pub(super) fn extract_go(
-    root: tree_sitter::Node<'_>,
-    path: &str,
-    file_id: &str,
-    source: &[u8],
-    graph: &mut Graph,
-) -> Option<ExtractedFacts> {
-    let imports = extract_go_imports(root, path, source);
-    let mut facts = GoFileFacts {
-        file_id: file_id.to_string(),
-        dir: file_dir(path).to_string(),
+/// Phase 1 for one Go file: distill the already-parsed tree into local
+/// symbol declarations and [`GoFacts`].
+pub(super) fn extract_go(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtraction {
+    let imports = extract_go_imports(root, source);
+    let mut facts = GoFacts {
         has_dot_import: imports.iter().any(|import| import.dot),
         imports,
         calls: Vec::new(),
@@ -33,7 +22,7 @@ pub(super) fn extract_go(
     };
     // Duplicate names (multiple `func init()`, redeclarations mid-edit)
     // must still mint unique node ids — the graph segment keys on them.
-    let mut id_uses: HashMap<String, u32> = HashMap::new();
+    let mut symbols = Symbols::default();
     let mut cursor = root.walk();
     for declaration in root.children(&mut cursor) {
         // CONTEXT.md's Symbol: function, method, type, constant. Each
@@ -43,16 +32,9 @@ pub(super) fn extract_go(
                 let Some(name) = field_text(declaration, "name", source) else {
                     continue;
                 };
-                let id = mint_symbol(path, file_id, name, &mut id_uses, graph);
+                let id = symbols.declare(name);
                 facts.functions.push((name.to_string(), id.clone()));
-                collect_call_sites(
-                    declaration,
-                    source,
-                    &id,
-                    &facts.imports,
-                    path,
-                    &mut facts.calls,
-                );
+                collect_call_sites(declaration, source, &id, &facts.imports, &mut facts.calls);
             }
             // Methods are receiver-qualified (Widget.Render): two types'
             // same-named methods are different Symbols.
@@ -65,20 +47,13 @@ pub(super) fn extract_go(
                     Some(receiver) => format!("{receiver}.{name}"),
                     None => name.to_string(),
                 };
-                let id = mint_symbol(path, file_id, &qualified, &mut id_uses, graph);
+                let id = symbols.declare(&qualified);
                 facts.methods.push(GoMethod {
                     receiver: receiver.map(str::to_string),
                     name: name.to_string(),
                     id: id.clone(),
                 });
-                collect_call_sites(
-                    declaration,
-                    source,
-                    &id,
-                    &facts.imports,
-                    path,
-                    &mut facts.calls,
-                );
+                collect_call_sites(declaration, source, &id, &facts.imports, &mut facts.calls);
             }
             // One declaration can hold many specs: type ( A …; B … ),
             // const ( X = 1; Y = 2 ) — and one const spec many names.
@@ -94,18 +69,9 @@ pub(super) fn extract_go(
                         .filter_map(|n| n.utf8_text(source).ok().map(str::to_string))
                         .collect();
                     for name in names {
-                        let id = mint_symbol(path, file_id, &name, &mut id_uses, graph);
+                        let id = symbols.declare(&name);
                         if matches!(spec.kind(), "type_spec" | "type_alias") {
-                            collect_type_facts(
-                                spec,
-                                source,
-                                &name,
-                                &id,
-                                &facts.imports,
-                                path,
-                                &mut facts.types,
-                                &mut facts.embeds,
-                            );
+                            collect_type_facts(spec, source, &name, &id, &mut facts);
                         }
                     }
                 }
@@ -113,7 +79,7 @@ pub(super) fn extract_go(
             _ => {}
         }
     }
-    Some(ExtractedFacts::Go(facts))
+    FileExtraction::new(symbols, LocalFacts::Go(facts))
 }
 
 /// Every call site inside one declaration's subtree, attributed to that
@@ -121,9 +87,8 @@ pub(super) fn extract_go(
 fn collect_call_sites(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &str,
+    caller_id: &LocalSymbolRef,
     imports: &[GoImport],
-    path: &str,
     calls: &mut Vec<GoCall>,
 ) {
     for call in descendants_of_kind(declaration, "call_expression") {
@@ -158,34 +123,30 @@ fn collect_call_sites(
             _ => continue,
         };
         calls.push(GoCall {
-            caller_id: caller_id.to_string(),
+            caller_id: caller_id.clone(),
             callee,
-            location: site(path, call),
+            location: site(call),
         });
     }
 }
 
 /// Facts of one type spec: the declared type itself (with an
 /// interface's direct method names) plus its embedded-type references.
-#[allow(clippy::too_many_arguments)]
 fn collect_type_facts(
     spec: tree_sitter::Node<'_>,
     source: &[u8],
     name: &str,
-    id: &str,
-    imports: &[GoImport],
-    path: &str,
-    types: &mut Vec<GoType>,
-    embeds: &mut Vec<GoEmbed>,
+    id: &LocalSymbolRef,
+    facts: &mut GoFacts,
 ) {
     let type_node = spec.child_by_field_name("type");
     let interface = type_node
         .filter(|node| node.kind() == "interface_type")
         .map(|node| interface_shape(node, source));
     let subject_is_interface = interface.is_some();
-    types.push(GoType {
+    facts.types.push(GoType {
         name: name.to_string(),
-        id: id.to_string(),
+        id: id.clone(),
         interface,
     });
     let embedded: Vec<tree_sitter::Node> = match type_node.map(|node| (node.kind(), node)) {
@@ -233,7 +194,7 @@ fn collect_type_facts(
             // `util.Base`: the package half resolves through this
             // file's imports, like a qualified call; a qualifier that
             // names no import resolves to nothing.
-            Some(package) => match import_named(imports, package) {
+            Some(package) => match import_named(&facts.imports, package) {
                 Some(import) => GoReference::Imported {
                     import_path: import.path.clone(),
                     name: type_name.to_string(),
@@ -242,11 +203,11 @@ fn collect_type_facts(
             },
             None => GoReference::Unqualified(type_name.to_string()),
         };
-        embeds.push(GoEmbed {
-            subject_id: id.to_string(),
+        facts.embeds.push(GoEmbed {
+            subject_id: id.clone(),
             subject_is_interface,
             reference,
-            location: site(path, embed),
+            location: site(embed),
         });
     }
 }
@@ -321,7 +282,7 @@ fn embedded_type_reference<'a>(
 /// with an empty path (`import ""` — illegal Go, mid-edit garbage) is
 /// skipped whole: a `pkg:` node with no path could never round-trip
 /// through the external id grammar.
-fn extract_go_imports(root: tree_sitter::Node<'_>, path: &str, source: &[u8]) -> Vec<GoImport> {
+fn extract_go_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec<GoImport> {
     let mut imports = Vec::new();
     let mut cursor = root.walk();
     for declaration in root.children(&mut cursor) {
@@ -350,7 +311,7 @@ fn extract_go_imports(root: tree_sitter::Node<'_>, path: &str, source: &[u8]) ->
             imports.push(GoImport {
                 local_name: local_name.filter(|name| !name.is_empty()),
                 path: import_path,
-                location: site(path, spec),
+                location: site(spec),
                 dot: alias == Some("."),
             });
         }
