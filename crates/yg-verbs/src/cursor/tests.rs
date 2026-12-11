@@ -236,3 +236,104 @@ fn neighbors_shape_accepts_omissions_and_equivalent_spellings() {
     request.id = "World".to_string();
     assert!(!cursor.agrees_with(&request));
 }
+
+fn target(repo_id: i64, qualifier: &str) -> crate::search::SearchTarget {
+    crate::search::SearchTarget::new(
+        repo_id,
+        crate::RepoQualifier::new(qualifier.to_string()),
+        ShardRevision::new("revision".to_string()),
+    )
+}
+
+fn search_request() -> crate::SearchRequest {
+    crate::SearchRequest {
+        query: None,
+        kinds: None,
+        repos: None,
+        mode: None,
+        limit: None,
+        cursor: None,
+    }
+}
+
+fn strings(items: &[&str]) -> Option<Vec<String>> {
+    Some(items.iter().map(|item| item.to_string()).collect())
+}
+
+#[test]
+fn search_shape_accepts_omissions_and_equivalent_spellings() {
+    let cursor = SearchCursor {
+        query: "rate limit".to_string(),
+        kinds: Some(vec![yg_shard::NodeKind::Symbol, yg_shard::NodeKind::File]),
+        mode: SearchMode::Lexical,
+        targets: vec![target(1, "forge/acme/a"), target(2, "forge/acme/b")],
+        offset: 10,
+    };
+    assert!(cursor.agrees_with(&search_request()));
+
+    let mut request = search_request();
+    request.query = Some("  rate limit ".to_string());
+    request.kinds = strings(&["File", "Symbol", "File"]);
+    request.repos = strings(&["forge/acme/b", "forge/acme/a", "forge/acme/b"]);
+    request.mode = Some("lexical".to_string());
+    assert!(cursor.agrees_with(&request));
+
+    for contradict in [
+        |request: &mut crate::SearchRequest| request.query = Some("other".to_string()),
+        |request: &mut crate::SearchRequest| request.mode = Some("semantic".to_string()),
+        |request: &mut crate::SearchRequest| request.kinds = strings(&["File"]),
+        |request: &mut crate::SearchRequest| request.repos = strings(&["forge/acme/a"]),
+    ] {
+        let mut changed = search_request();
+        contradict(&mut changed);
+        assert!(!cursor.agrees_with(&changed), "{changed:?}");
+    }
+}
+
+#[test]
+fn an_explicit_kinds_list_contradicts_an_unfiltered_search() {
+    let cursor = SearchCursor {
+        query: "rate limit".to_string(),
+        kinds: None,
+        mode: SearchMode::Lexical,
+        targets: vec![target(1, "forge/acme/a")],
+        offset: 1,
+    };
+    let mut request = search_request();
+    request.kinds = strings(&[]);
+    assert!(!cursor.agrees_with(&request));
+    request.kinds = strings(&["File"]);
+    assert!(!cursor.agrees_with(&request));
+}
+
+#[test]
+fn history_shape_accepts_omitted_address_and_since() {
+    let cursor = HistoryCursor {
+        repo_id: 1,
+        rev: ShardRevision::new("revision".to_string()),
+        id: "Hello".to_string(),
+        repo: Some(crate::RepoQualifier::new("forge/acme/a".to_string())),
+        path: Some(crate::SearchPath::new("src/".to_string())),
+        since: Some(100),
+        after_committed_at: 200,
+        after_sha: "abc".to_string(),
+    };
+    let request = |id: &str, repo: Option<&str>, path: Option<&str>| crate::HistoryRequest {
+        id: id.to_string(),
+        repo: repo.map(|repo| crate::RepoQualifier::new(repo.to_string())),
+        path: path.map(|path| crate::SearchPath::new(path.to_string())),
+        since: None,
+        limit: None,
+        cursor: None,
+    };
+    assert!(cursor.agrees_with(&request("Hello", None, None), None));
+    assert!(cursor.agrees_with(
+        &request("Hello", Some("forge/acme/a"), Some("src/")),
+        Some(100)
+    ));
+
+    assert!(!cursor.agrees_with(&request("World", None, None), None));
+    assert!(!cursor.agrees_with(&request("Hello", Some("forge/acme/b"), None), None));
+    assert!(!cursor.agrees_with(&request("Hello", None, Some("tests/")), None));
+    assert!(!cursor.agrees_with(&request("Hello", None, None), Some(101)));
+}

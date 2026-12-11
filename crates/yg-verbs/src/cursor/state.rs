@@ -132,14 +132,12 @@ impl SearchCursor {
                 .mode
                 .as_deref()
                 .is_none_or(|mode| mode == self.mode.as_str())
+            // An unfiltered search has no kinds: an explicit list, even an
+            // empty one, is a different request.
             && req.kinds.as_deref().is_none_or(|kinds| {
-                str_set(kinds)
-                    == self
-                        .kinds
-                        .iter()
-                        .flatten()
-                        .map(|kind| kind.as_str())
-                        .collect()
+                self.kinds.as_deref().is_some_and(|stored| {
+                    str_set(kinds) == stored.iter().map(|kind| kind.as_str()).collect()
+                })
             })
             && req.repos.as_deref().is_none_or(|repos| {
                 str_set(repos)
