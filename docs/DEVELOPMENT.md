@@ -189,9 +189,10 @@ A server that filters packs but refuses requests for individual blobs
 (protocol v0/v1 without `uploadpack.allowAnySHA1InWant`) cannot serve that
 batch: the index job then refetches the branches with all of their blobs,
 also under fetch, and the mirror stays a full one from then on. Only git's
-own refusal (`not our ref`, `does not allow request for unadvertised
-object`) triggers that refetch; any other failed blob fetch (an unreachable
-remote, a rate limit, a stalled transfer) fails the job with its own error
+own refusal (`does not allow request for unadvertised object`) triggers
+that refetch; any other failed blob fetch (an unreachable remote, a rate
+limit, a stalled transfer, an object the server no longer has) fails the
+job with its own error
 and leaves the mirror blobless.
 A mirror is re-cloned only when it is damaged, and only once its remote
 answers:
