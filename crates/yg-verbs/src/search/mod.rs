@@ -143,7 +143,10 @@ pub(crate) async fn search<R: ShardResolver + 'static>(
 }
 
 fn is_supported(mode: &SearchMode) -> bool {
-    *mode == SearchMode::Lexical
+    match mode {
+        SearchMode::Lexical => true,
+        SearchMode::Unknown(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -152,7 +155,8 @@ mod tests {
 
     #[test]
     fn the_advertised_modes_are_exactly_the_accepted_ones() {
-        for mode in ["lexical", "semantic", "hybrid", "future-mode"] {
+        let unadvertised = ["semantic", "hybrid", "future-mode"];
+        for mode in SEARCH_MODE_VALUES.iter().copied().chain(unadvertised) {
             assert_eq!(
                 SEARCH_MODE_VALUES.contains(&mode),
                 is_supported(&SearchMode::from(mode.to_string())),

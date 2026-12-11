@@ -284,13 +284,6 @@ impl SearchMode {
             Self::Unknown(value) => value,
         }
     }
-
-    pub(crate) fn into_string(self) -> String {
-        match self {
-            Self::Lexical => "lexical".to_string(),
-            Self::Unknown(value) => value,
-        }
-    }
 }
 
 impl From<String> for SearchMode {
@@ -299,18 +292,6 @@ impl From<String> for SearchMode {
             "lexical" => Self::Lexical,
             _ => Self::Unknown(value),
         }
-    }
-}
-
-impl From<SearchMode> for String {
-    fn from(mode: SearchMode) -> Self {
-        mode.into_string()
-    }
-}
-
-impl PartialEq<&str> for SearchMode {
-    fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
     }
 }
 
