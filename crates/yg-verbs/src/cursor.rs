@@ -272,8 +272,6 @@ pub struct SearchCursor {
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum SearchMode {
     Lexical,
-    Semantic,
-    Hybrid,
     // Unknown values remain representable for cursor wire compatibility: they
     // must reach the existing mode gate instead of becoming decode failures.
     Unknown(String),
@@ -283,8 +281,6 @@ impl SearchMode {
     pub(crate) fn as_str(&self) -> &str {
         match self {
             Self::Lexical => "lexical",
-            Self::Semantic => "semantic",
-            Self::Hybrid => "hybrid",
             Self::Unknown(value) => value,
         }
     }
@@ -292,8 +288,6 @@ impl SearchMode {
     pub(crate) fn into_string(self) -> String {
         match self {
             Self::Lexical => "lexical".to_string(),
-            Self::Semantic => "semantic".to_string(),
-            Self::Hybrid => "hybrid".to_string(),
             Self::Unknown(value) => value,
         }
     }
@@ -303,8 +297,6 @@ impl From<String> for SearchMode {
     fn from(value: String) -> Self {
         match value.as_str() {
             "lexical" => Self::Lexical,
-            "semantic" => Self::Semantic,
-            "hybrid" => Self::Hybrid,
             _ => Self::Unknown(value),
         }
     }
