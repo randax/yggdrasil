@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use yg_oid::ObjectId;
-use yg_shard::{CommitFact, EdgeKind, HistoryFacts, NodeKind};
+use yg_shard::{CommitFact, EdgeKind, HistoryFacts, NodeKind, RepoPath};
 
 use super::{graph_from_facts, is_ancestor, is_complete_mirror, merge_facts, walk_history};
 
@@ -12,7 +12,9 @@ fn fact(sha: char, committed_at: i64, name: &str) -> CommitFact {
         author_name: name.into(),
         author_email: "alice@example.com".into(),
         subject: "edit".into(),
-        paths: vec!["b.go".into(), "a.go".into()],
+        paths: ["b.go", "a.go"]
+            .map(|path| RepoPath::try_from(path).unwrap())
+            .into(),
     }
 }
 

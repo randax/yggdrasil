@@ -147,7 +147,9 @@ mod tests {
             author_name: "Author".into(),
             author_email: "author@example.com".into(),
             subject: subject.into(),
-            paths: vec!["old.rs".into(), "new.rs".into()],
+            paths: ["old.rs", "new.rs"]
+                .map(|path| crate::RepoPath::try_from(path).unwrap())
+                .into(),
         }
     }
 

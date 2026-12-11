@@ -1,5 +1,5 @@
 use yg_oid::ObjectId;
-use yg_shard::{CommitFact, HistoryFacts};
+use yg_shard::{CommitFact, HistoryFacts, RepoPath};
 
 /// A successful ancestor check makes a previous..head range disjoint from
 /// the stored history. The union is exactly the full head's reachable set.
@@ -41,9 +41,7 @@ pub(super) fn parse_history(log: &str) -> HistoryFacts {
                 token
             };
             first_path = false;
-            if !path.is_empty() {
-                paths.push(path.to_owned());
-            }
+            paths.extend(RepoPath::try_from(path));
         }
 
         let Ok(sha) = ObjectId::try_from(sha) else {

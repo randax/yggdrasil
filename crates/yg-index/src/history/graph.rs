@@ -33,10 +33,10 @@ pub(crate) fn graph_from_facts(facts: &HistoryFacts) -> Graph {
                 location: None,
             });
         }
-        for path in commit.paths.iter().filter(|path| !path.is_empty()) {
+        for path in &commit.paths {
             graph.edges.push(Edge {
                 src: commit_id.clone(),
-                dst: Node::file(path).id,
+                dst: Node::file(path.as_str()).id,
                 kind: EdgeKind::Touches,
                 provenance: Provenance::Extracted,
                 confidence: 1.0,

@@ -5,6 +5,8 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use yg_oid::ObjectId;
 
+use crate::RepoPath;
+
 /// The history of one head, before projection onto the current tree.
 ///
 /// Always in canonical order — commits by descending committer time then
@@ -64,7 +66,7 @@ pub struct CommitFact {
     pub author_name: String,
     pub author_email: String,
     pub subject: String,
-    pub paths: Vec<String>,
+    pub paths: Vec<RepoPath>,
 }
 
 #[cfg(test)]
@@ -78,7 +80,9 @@ mod tests {
             author_name: "Alice".into(),
             author_email: "alice@example.com".into(),
             subject: "edit".into(),
-            paths: vec!["b.go".into(), "a.go".into()],
+            paths: ["b.go", "a.go"]
+                .map(|path| RepoPath::try_from(path).unwrap())
+                .into(),
         }
     }
 
