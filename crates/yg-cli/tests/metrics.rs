@@ -295,6 +295,27 @@ async fn indexing_accounts_for_job_time_by_stage() {
         "stage sum {sum} != job total {total}"
     );
 
+    // The served binary must hand its index worker the registered
+    // collectors: an unregistered set would index identically and expose
+    // nothing here.
+    assert!(
+        sample_is_positive(
+            &text,
+            "yggdrasil_index_file_extractions_total",
+            &["source=\"parsed\""],
+        ),
+        "the first index job parses the fixture's source files"
+    );
+    assert_eq!(
+        sample_value(
+            &text,
+            "yggdrasil_index_history_walks_total",
+            &["mode=\"full\""],
+        ),
+        Some(1.0),
+        "the first index job walks the fixture's full history once"
+    );
+
     // Committing directly to the served file:// fixture stands in for a
     // push to a Forge. Re-adding queues the next fetch without waiting
     // for the poll interval, while the same worker and cache stay live.

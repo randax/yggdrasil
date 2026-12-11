@@ -1,21 +1,12 @@
-use std::cmp::Ordering;
-
-use yg_shard::{CommitFact, CommitSha, HistoryFacts};
-
-/// Descending committer time, then ascending full sha: independent of
-/// ancestry traversal or the order in which facts are collected.
-pub(super) fn commit_order(a: &CommitFact, b: &CommitFact) -> Ordering {
-    b.committed_at
-        .cmp(&a.committed_at)
-        .then_with(|| a.sha.cmp(&b.sha))
-}
+use yg_oid::ObjectId;
+use yg_shard::{CommitFact, HistoryFacts};
 
 /// A successful ancestor check makes a previous..head range disjoint from
 /// the stored history. The union is exactly the full head's reachable set.
-pub(crate) fn merge_facts(mut base: HistoryFacts, range: HistoryFacts) -> HistoryFacts {
-    base.commits.extend(range.commits);
-    base.commits.sort_unstable_by(commit_order);
-    base
+pub(crate) fn merge_facts(base: HistoryFacts, range: HistoryFacts) -> HistoryFacts {
+    let mut commits = base.into_commits();
+    commits.extend(range.into_commits());
+    HistoryFacts::new(commits)
 }
 
 /// Parse the NUL-framed `git log -z` output into unfiltered commit facts.
@@ -55,13 +46,12 @@ pub(super) fn parse_history(log: &str) -> HistoryFacts {
             }
         }
 
-        let Ok(sha) = CommitSha::try_from(sha) else {
+        let Ok(sha) = ObjectId::try_from(sha) else {
             continue;
         };
         let Ok(committed_at) = ct.parse::<i64>() else {
             continue;
         };
-        paths.sort_unstable();
         commits.push(CommitFact {
             sha,
             committed_at,
@@ -71,6 +61,5 @@ pub(super) fn parse_history(log: &str) -> HistoryFacts {
             paths,
         });
     }
-    commits.sort_unstable_by(commit_order);
-    HistoryFacts { commits }
+    HistoryFacts::new(commits)
 }

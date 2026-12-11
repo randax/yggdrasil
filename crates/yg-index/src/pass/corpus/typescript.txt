@@ -1,7 +1,23 @@
 import { format } from "@acme/format";
+import type { Shape } from "./shape";
+import * as tools from "./tools";
 export const MAX_WIDGETS = 12;
-export interface Renderable { render(): string; }
+export interface Renderable { render(): string; resize(width: number): void; }
+interface Sized extends Renderable { readonly size: number; }
 export type WidgetId = string;
-export enum WidgetState { Ready }
-export class Widget { render(): string { return format("widget"); } }
-export function buildWidget(): Widget { return new Widget(); }
+export enum WidgetState { Ready, Done }
+export abstract class Base implements Renderable {
+  abstract render(): string;
+  resize(width: number): void { tools.measure(width); }
+}
+export class Widget extends Base {
+  static create(): Widget { return new Widget(); }
+  constructor(private readonly id: WidgetId) { super(); format(id); }
+  render(): string { return format("widget"); }
+  private helper<T>(value: T): T { return tools.identity(value); }
+}
+export function buildWidget(): Widget { return new Widget("w"); }
+export function* ids(): Generator<WidgetId> { yield String(MAX_WIDGETS); }
+export const arrow = (shape: Shape): string => format(shape.name);
+function outer(): void { function inner(): void { buildWidget(); } inner(); }
+export default outer;

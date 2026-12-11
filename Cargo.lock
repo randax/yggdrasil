@@ -4179,6 +4179,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "url",
+ "yg-oid",
 ]
 
 [[package]]
@@ -4194,6 +4195,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.0",
  "tempfile",
+ "thiserror",
  "tokio",
  "toml",
  "tracing",
@@ -4205,8 +4207,17 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "yg-control",
+ "yg-oid",
  "yg-shard",
  "yg-sync",
+]
+
+[[package]]
+name = "yg-oid"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -4227,6 +4238,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "yg-oid",
  "zstd",
 ]
 
@@ -4244,6 +4256,7 @@ dependencies = [
  "tokio",
  "tracing",
  "yg-control",
+ "yg-oid",
 ]
 
 [[package]]

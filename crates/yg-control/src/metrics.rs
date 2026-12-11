@@ -301,10 +301,25 @@ pub async fn time_stage<T>(
     future.await
 }
 
+/// The time one job attempt spent in each stage it entered. A stage a
+/// job enters more than once (a mirror fetch, then a blob fetch) is one
+/// entry holding their sum, so each stage's histogram counts jobs.
 #[derive(Default)]
 struct StageObservations {
-    total: Duration,
     entries: Vec<(JobStage, Duration)>,
+}
+
+impl StageObservations {
+    fn add(&mut self, stage: JobStage, elapsed: Duration) {
+        match self.entries.iter_mut().find(|(seen, _)| *seen == stage) {
+            Some((_, total)) => *total += elapsed,
+            None => self.entries.push((stage, elapsed)),
+        }
+    }
+
+    fn total(&self) -> Duration {
+        self.entries.iter().map(|&(_, elapsed)| elapsed).sum()
+    }
 }
 
 /// An in-flight job duration observation.
@@ -338,7 +353,7 @@ impl JobTimer {
         self.metrics.observe_stage(
             self.kind,
             JobStage::Other,
-            elapsed.saturating_sub(stages.total),
+            elapsed.saturating_sub(stages.total()),
         );
         self.metrics
             .observe_job(self.kind, outcome, elapsed.as_secs_f64());
@@ -347,12 +362,17 @@ impl JobTimer {
 
 impl StageRecorder for JobTimer {
     fn observe_stage(&self, stage: JobStage, elapsed: Duration) {
-        assert!(JobStage::for_kind(self.kind).contains(&stage));
+        debug_assert!(
+            JobStage::for_kind(self.kind).contains(&stage),
+            "{stage:?} is not a stage of {:?} jobs",
+            self.kind
+        );
         // Buffer until the attempt is reported so disarming also discards
         // any stage observations.
-        let mut stages = self.stages.lock().expect("stage observations poisoned");
-        stages.total += elapsed;
-        stages.entries.push((stage, elapsed));
+        self.stages
+            .lock()
+            .expect("stage observations poisoned")
+            .add(stage, elapsed);
     }
 }
 
@@ -489,6 +509,33 @@ mod tests {
         assert_eq!(
             stage_sample(&body, "sum", JobKind::Index, JobStage::Resolve),
             0.2
+        );
+        assert_stage_sum_matches_total(&body, JobKind::Index);
+    }
+
+    #[test]
+    fn a_stage_entered_twice_is_observed_once_with_the_summed_time() {
+        let mut registry = Registry::default();
+        let metrics = Metrics::registered(&mut registry);
+        let mut timer = metrics.start_job(JobKind::Index);
+        timer.started -= Duration::from_secs(1);
+        timer.observe_stage(JobStage::Fetch, Duration::from_millis(100));
+        timer.observe_stage(JobStage::Archive, Duration::from_millis(50));
+        timer.observe_stage(JobStage::Fetch, Duration::from_millis(200));
+        timer.finish(JobOutcome::Success);
+
+        let body = scrape(&registry);
+        let fetch = |suffix| stage_sample(&body, suffix, JobKind::Index, JobStage::Fetch);
+        assert_eq!(fetch("count"), 1.0);
+        assert!((fetch("sum") - 0.3).abs() < 1e-9, "{}", fetch("sum"));
+        assert_eq!(
+            stage_sample(&body, "count", JobKind::Index, JobStage::Archive),
+            1.0
+        );
+        // A stage the job never entered is not observed at all.
+        assert_eq!(
+            stage_sample(&body, "count", JobKind::Index, JobStage::Clone),
+            0.0
         );
         assert_stage_sum_matches_total(&body, JobKind::Index);
     }

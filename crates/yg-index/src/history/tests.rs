@@ -1,12 +1,13 @@
 use std::path::Path;
 
-use yg_shard::{CommitFact, CommitSha, EdgeKind, HistoryFacts, NodeKind};
+use yg_oid::ObjectId;
+use yg_shard::{CommitFact, EdgeKind, HistoryFacts, NodeKind};
 
 use super::{graph_from_facts, is_ancestor, is_complete_mirror, merge_facts, walk_history};
 
 fn fact(sha: char, committed_at: i64, name: &str) -> CommitFact {
     CommitFact {
-        sha: CommitSha::try_from(sha.to_string().repeat(40).as_str()).unwrap(),
+        sha: ObjectId::try_from(sha.to_string().repeat(40).as_str()).unwrap(),
         committed_at,
         author_name: name.into(),
         author_email: "alice@example.com".into(),
@@ -21,33 +22,31 @@ fn merging_disjoint_facts_orders_them_canonically() {
     let newest = fact('c', 3, "Alice (new)");
     let side = fact('b', 2, "Alice (side)");
     let merged = merge_facts(
-        HistoryFacts {
-            commits: vec![old.clone()],
-        },
-        HistoryFacts {
-            commits: vec![side.clone(), newest.clone()],
-        },
+        HistoryFacts::new(vec![old.clone()]),
+        HistoryFacts::new(vec![side.clone(), newest.clone()]),
     );
-    assert_eq!(merged.commits, [newest, side, old]);
+    let canonical = |mut commit: CommitFact| {
+        commit.paths.sort_unstable();
+        commit
+    };
+    assert_eq!(merged.commits(), [newest, side, old].map(canonical));
 }
 
 #[test]
 fn graph_derivation_is_order_independent_including_contributor_name_and_paths() {
     // Committer dates can tie across either branch; the sha breaks ties.
-    let facts = HistoryFacts {
-        commits: vec![
-            fact('c', 1, "old"),
-            fact('b', 2, "tie"),
-            fact('a', 2, "winner"),
-        ],
-    };
-    let mut shuffled = facts.clone();
-    shuffled.commits.reverse();
-    for commit in &mut shuffled.commits {
+    let collected = vec![
+        fact('c', 1, "old"),
+        fact('b', 2, "tie"),
+        fact('a', 2, "winner"),
+    ];
+    let mut shuffled = collected.clone();
+    shuffled.reverse();
+    for commit in &mut shuffled {
         commit.paths.reverse();
     }
-    let graph = graph_from_facts(&facts);
-    assert_eq!(graph, graph_from_facts(&shuffled));
+    let graph = graph_from_facts(&HistoryFacts::new(collected));
+    assert_eq!(graph, graph_from_facts(&HistoryFacts::new(shuffled)));
     let contributor = graph
         .nodes
         .iter()
@@ -116,31 +115,31 @@ impl Repo {
         std::fs::write(self.path().join(path), contents).unwrap();
     }
 
-    fn commit(&self, message: &str, time: i64) -> CommitSha {
+    fn commit(&self, message: &str, time: i64) -> ObjectId {
         self.git(&["add", "-A"]);
         self.git_at(&["commit", "-m", message], time);
         self.head()
     }
 
-    fn head(&self) -> CommitSha {
-        CommitSha::try_from(self.git(&["rev-parse", "HEAD"]).as_str()).unwrap()
+    fn head(&self) -> ObjectId {
+        ObjectId::try_from(self.git(&["rev-parse", "HEAD"]).as_str()).unwrap()
     }
 
-    async fn full(&self, head: &CommitSha) -> HistoryFacts {
+    async fn full(&self, head: &ObjectId) -> HistoryFacts {
         walk_history(&self.git_dir(), head, None).await.unwrap()
     }
 
     async fn advance(
         &self,
-        old: &CommitSha,
-        new: &CommitSha,
+        old: &ObjectId,
+        new: &ObjectId,
         stored: HistoryFacts,
         expected_walked: usize,
     ) -> HistoryFacts {
         assert!(is_complete_mirror(&self.git_dir()).await);
         assert!(is_ancestor(&self.git_dir(), old, new).await);
         let range = walk_history(&self.git_dir(), new, Some(old)).await.unwrap();
-        assert_eq!(range.commits.len(), expected_walked);
+        assert_eq!(range.commits().len(), expected_walked);
         let merged = merge_facts(stored, range);
         let full = self.full(new).await;
         assert_eq!(merged, full, "the stored facts must equal the full walk");
@@ -185,10 +184,10 @@ async fn merging_an_older_side_branch_preserves_full_history() {
     );
     let merge = repo.head();
     let merged = repo.advance(&old, &merge, stored, 2).await;
-    assert_eq!(merged.commits.len(), 4);
-    assert_eq!(merged.commits[2].sha, older);
+    assert_eq!(merged.commits().len(), 4);
+    assert_eq!(merged.commits()[2].sha, older);
     // Default --name-only has no paths for the merge record.
-    assert!(merged.commits[0].paths.is_empty());
+    assert!(merged.commits()[0].paths.is_empty());
 
     // Two consecutive commits without paths must still consume exactly
     // their own NUL frames, including when another push walks that range.
@@ -197,12 +196,12 @@ async fn merging_an_older_side_branch_preserves_full_history() {
     repo.write("a.go", "after merge\n");
     let head = repo.commit("post-merge edit", 1_000_000_005);
     let merged = repo.advance(&merge, &head, merged, 2).await;
-    assert_eq!(merged.commits.len(), 6);
-    assert_eq!(merged.commits[0].paths, ["a.go"]);
-    assert_eq!(merged.commits[1].sha, empty);
-    assert_eq!(merged.commits[2].sha, merge);
-    assert!(merged.commits[1].paths.is_empty());
-    assert!(merged.commits[2].paths.is_empty());
+    assert_eq!(merged.commits().len(), 6);
+    assert_eq!(merged.commits()[0].paths, ["a.go"]);
+    assert_eq!(merged.commits()[1].sha, empty);
+    assert_eq!(merged.commits()[2].sha, merge);
+    assert!(merged.commits()[1].paths.is_empty());
+    assert!(merged.commits()[2].paths.is_empty());
 }
 
 #[tokio::test]
@@ -215,7 +214,7 @@ async fn rename_and_deleted_then_restored_paths_retain_older_touches() {
     repo.git(&["mv", "old.go", "new.go"]);
     let renamed = repo.commit("rename", 1_000_000_001);
     let merged = repo.advance(&initial, &renamed, stored, 1).await;
-    assert_eq!(merged.commits[0].paths, ["new.go", "old.go"]);
+    assert_eq!(merged.commits()[0].paths, ["new.go", "old.go"]);
 
     repo.git(&["rm", "new.go"]);
     let deleted = repo.commit("delete", 1_000_000_002);
@@ -252,11 +251,11 @@ async fn rewritten_history_and_missing_previous_commit_are_not_ancestors() {
     let head = repo.commit("rewrite", 1_000_000_002);
 
     assert!(!is_ancestor(&repo.git_dir(), &old, &head).await);
-    let missing = CommitSha::try_from("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef").unwrap();
+    let missing = ObjectId::try_from("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef").unwrap();
     assert!(!is_ancestor(&repo.git_dir(), &missing, &head).await);
     let full = repo.full(&head).await;
-    assert_eq!(full.commits.len(), 2);
-    assert!(full.commits.iter().all(|commit| commit.sha != old));
+    assert_eq!(full.commits().len(), 2);
+    assert!(full.commits().iter().all(|commit| commit.sha != old));
 }
 
 #[tokio::test]

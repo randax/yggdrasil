@@ -12,7 +12,7 @@ use super::file_dir;
 /// resolve, every site it cites — and nothing else. The parse tree and
 /// source are gone by the time this exists.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoFacts<I = LocalSymbolRef, P = Position> {
+pub(crate) struct GoFacts<I = LocalSymbol, P = Position> {
     /// Imports in declaration order.
     pub(crate) imports: Vec<GoImport<P>>,
     /// Call sites in document order.
@@ -33,6 +33,46 @@ pub(crate) struct GoFacts<I = LocalSymbolRef, P = Position> {
     pub(crate) has_dot_import: bool,
 }
 
+impl<I, P> GoFacts<I, P> {
+    /// The same facts with every symbol reference and position rewritten.
+    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> GoFacts<J, Q> {
+        GoFacts {
+            imports: self.imports.into_iter().map(|i| i.map(site)).collect(),
+            calls: self.calls.into_iter().map(|c| c.map(id, site)).collect(),
+            embeds: self.embeds.into_iter().map(|e| e.map(id, site)).collect(),
+            functions: map_declarations(self.functions, id),
+            methods: self.methods.into_iter().map(|m| m.map(id)).collect(),
+            types: self.types.into_iter().map(|t| t.map(id)).collect(),
+            has_dot_import: self.has_dot_import,
+        }
+    }
+}
+
+impl GoFacts {
+    fn symbol_references(&self) -> impl Iterator<Item = LocalSymbol> + '_ {
+        let calls = self.calls.iter().map(|call| call.caller_id);
+        let embeds = self.embeds.iter().map(|embed| embed.subject_id);
+        let functions = self.functions.iter().map(|(_, id)| *id);
+        let methods = self.methods.iter().map(|method| method.id);
+        let types = self.types.iter().map(|declared| declared.id);
+        calls
+            .chain(embeds)
+            .chain(functions)
+            .chain(methods)
+            .chain(types)
+    }
+}
+
+fn map_declarations<I, J>(
+    declarations: Vec<(String, I)>,
+    id: &impl Fn(I) -> J,
+) -> Vec<(String, J)> {
+    declarations
+        .into_iter()
+        .map(|(name, symbol)| (name, id(symbol)))
+        .collect()
+}
+
 /// One import spec: the path it names, where it sits, and the name call
 /// sites qualify with — None for blank (`_`) and dot (`.`) imports,
 /// which are witnessed imports like any other but introduce no
@@ -47,17 +87,38 @@ pub(crate) struct GoImport<P = Position> {
     pub(crate) dot: bool,
 }
 
+impl<P> GoImport<P> {
+    fn map<Q>(self, site: &impl Fn(P) -> Q) -> GoImport<Q> {
+        GoImport {
+            local_name: self.local_name,
+            path: self.path,
+            location: site(self.location),
+            dot: self.dot,
+        }
+    }
+}
+
 /// One call site, attributed to its enclosing declared symbol.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoCall<I = LocalSymbolRef, P = Position> {
+pub(crate) struct GoCall<I = LocalSymbol, P = Position> {
     pub(crate) caller_id: I,
     pub(crate) callee: GoReference,
     pub(crate) location: P,
 }
 
+impl<I, P> GoCall<I, P> {
+    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> GoCall<J, Q> {
+        GoCall {
+            caller_id: id(self.caller_id),
+            callee: self.callee,
+            location: site(self.location),
+        }
+    }
+}
+
 /// One embedded type inside a struct or interface declaration.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoEmbed<I = LocalSymbolRef, P = Position> {
+pub(crate) struct GoEmbed<I = LocalSymbol, P = Position> {
     pub(crate) subject_id: I,
     /// Whether the embedding type is an interface. An interface embeds
     /// only interfaces, so when this is set a target that resolves to a
@@ -66,6 +127,17 @@ pub(crate) struct GoEmbed<I = LocalSymbolRef, P = Position> {
     pub(crate) subject_is_interface: bool,
     pub(crate) reference: GoReference,
     pub(crate) location: P,
+}
+
+impl<I, P> GoEmbed<I, P> {
+    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> GoEmbed<J, Q> {
+        GoEmbed {
+            subject_id: id(self.subject_id),
+            subject_is_interface: self.subject_is_interface,
+            reference: self.reference,
+            location: site(self.location),
+        }
+    }
 }
 
 /// A name reference, classified at parse time against its spelling and
@@ -88,29 +160,68 @@ pub(crate) enum GoReference {
 /// unreadable (mid-edit code): such a method still answers method-call
 /// resolution by name, but cannot join a type's method set.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoMethod<I = LocalSymbolRef> {
+pub(crate) struct GoMethod<I = LocalSymbol> {
     pub(crate) receiver: Option<String>,
     pub(crate) name: String,
     pub(crate) id: I,
 }
 
+impl<I> GoMethod<I> {
+    fn map<J>(self, id: &impl Fn(I) -> J) -> GoMethod<J> {
+        GoMethod {
+            receiver: self.receiver,
+            name: self.name,
+            id: id(self.id),
+        }
+    }
+}
+
 /// One declared type. `interface` describes an interface's method set;
 /// None marks a concrete type.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct GoType<I = LocalSymbolRef> {
+pub(crate) struct GoType<I = LocalSymbol> {
     pub(crate) name: String,
     pub(crate) id: I,
     pub(crate) interface: Option<InterfaceShape>,
 }
 
+impl<I> GoType<I> {
+    fn map<J>(self, id: &impl Fn(I) -> J) -> GoType<J> {
+        GoType {
+            name: self.name,
+            id: id(self.id),
+            interface: self.interface,
+        }
+    }
+}
+
 /// Minimal facts for syntactic language packs whose M0 contract is
 /// Symbols, DEFINES, package IMPORTS, and name-based CALLS.
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SimpleFacts<I = LocalSymbolRef, P = Position> {
+pub(crate) struct SimpleFacts<I = LocalSymbol, P = Position> {
     pub(crate) language: SimpleLanguageTag,
     pub(crate) imports: Vec<SimpleImport<P>>,
     pub(crate) calls: Vec<SimpleCall<I, P>>,
     pub(crate) declarations: Vec<(String, I)>,
+}
+
+impl<I, P> SimpleFacts<I, P> {
+    /// The same facts with every symbol reference and position rewritten.
+    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> SimpleFacts<J, Q> {
+        SimpleFacts {
+            language: self.language,
+            imports: self.imports.into_iter().map(|i| i.map(site)).collect(),
+            calls: self.calls.into_iter().map(|c| c.map(id, site)).collect(),
+            declarations: map_declarations(self.declarations, id),
+        }
+    }
+}
+
+impl SimpleFacts {
+    fn symbol_references(&self) -> impl Iterator<Item = LocalSymbol> + '_ {
+        let calls = self.calls.iter().map(|call| call.caller_id);
+        calls.chain(self.declarations.iter().map(|(_, id)| *id))
+    }
 }
 
 /// A logical resolution family for the non-Go syntactic language packs.
@@ -131,11 +242,30 @@ pub(crate) struct SimpleImport<P = Position> {
     pub(crate) location: P,
 }
 
+impl<P> SimpleImport<P> {
+    fn map<Q>(self, site: &impl Fn(P) -> Q) -> SimpleImport<Q> {
+        SimpleImport {
+            path: self.path,
+            location: site(self.location),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
-pub(crate) struct SimpleCall<I = LocalSymbolRef, P = Position> {
+pub(crate) struct SimpleCall<I = LocalSymbol, P = Position> {
     pub(crate) caller_id: I,
     pub(crate) callee: String,
     pub(crate) location: P,
+}
+
+impl<I, P> SimpleCall<I, P> {
+    fn map<J, Q>(self, id: &impl Fn(I) -> J, site: &impl Fn(P) -> Q) -> SimpleCall<J, Q> {
+        SimpleCall {
+            caller_id: id(self.caller_id),
+            callee: self.callee,
+            location: site(self.location),
+        }
+    }
 }
 
 pub(crate) struct SimpleExtractionCtx<'a, 'b> {
@@ -160,19 +290,26 @@ pub(crate) struct InterfaceShape {
     pub(crate) has_type_constraints: bool,
 }
 
-/// A declaration reference local to one source file. The ordinal counts
-/// declarations with the same symbol name, starting at one.
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct LocalSymbolRef {
+/// One declaration of a source file. The ordinal counts declarations
+/// with the same symbol name, starting at one.
+#[derive(Serialize, Deserialize)]
+struct Declaration {
     name: String,
     ordinal: u32,
 }
 
-impl LocalSymbolRef {
+impl Declaration {
     fn node(&self, path: &str) -> Node {
         Node::symbol(path, &self.name, self.ordinal)
     }
 }
+
+/// A reference to one of a file's own declarations: its index in the
+/// extraction's ordered declaration list. Facts never repeat a symbol's
+/// name, so an extraction stays linear in its source however often a
+/// long-named declaration is referenced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub(crate) struct LocalSymbol(u32);
 
 /// Position in the parse tree (1-based). The column counts bytes, not
 /// display characters, so different sites on one line stay distinct.
@@ -193,34 +330,81 @@ pub(crate) fn site(node: tree_sitter::Node<'_>) -> Position {
 /// Collect symbol declarations in the exact order extraction visits them.
 #[derive(Default)]
 pub(crate) struct Symbols {
-    declarations: Vec<LocalSymbolRef>,
+    declarations: Vec<Declaration>,
     id_uses: HashMap<String, u32>,
 }
 
 impl Symbols {
-    pub(crate) fn declare(&mut self, name: &str) -> LocalSymbolRef {
+    pub(crate) fn declare(&mut self, name: &str) -> LocalSymbol {
         let uses = self.id_uses.entry(name.to_string()).or_insert(0);
         *uses += 1;
-        let reference = LocalSymbolRef {
+        let index = u32::try_from(self.declarations.len())
+            .expect("a source file under the size cap cannot declare 2^32 symbols");
+        self.declarations.push(Declaration {
             name: name.to_string(),
             ordinal: *uses,
-        };
-        self.declarations.push(reference.clone());
-        reference
+        });
+        LocalSymbol(index)
     }
 }
 
 /// The entire output of one successful parse, independent of checkout path.
+/// Deserializing checks every fact's symbol reference, so an extraction
+/// read back from the cache is as well-formed as a freshly parsed one.
 #[derive(Serialize, Deserialize)]
+#[serde(try_from = "StoredExtraction")]
 pub(crate) struct FileExtraction {
-    symbols: Vec<LocalSymbolRef>,
+    symbols: Vec<Declaration>,
     facts: LocalFacts,
+}
+
+/// A [`FileExtraction`] as stored, before its references are checked.
+#[derive(Deserialize)]
+struct StoredExtraction {
+    symbols: Vec<Declaration>,
+    facts: LocalFacts,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("extraction references symbol {index} but declares only {declared}")]
+pub(crate) struct DanglingSymbol {
+    index: u32,
+    declared: usize,
+}
+
+impl TryFrom<StoredExtraction> for FileExtraction {
+    type Error = DanglingSymbol;
+
+    fn try_from(stored: StoredExtraction) -> Result<Self, Self::Error> {
+        let declared = stored.symbols.len();
+        let dangling = stored
+            .facts
+            .symbol_references()
+            .find(|symbol| symbol.0 as usize >= declared);
+        match dangling {
+            Some(LocalSymbol(index)) => Err(DanglingSymbol { index, declared }),
+            None => Ok(Self {
+                symbols: stored.symbols,
+                facts: stored.facts,
+            }),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 pub(super) enum LocalFacts {
     Go(GoFacts),
     Simple(SimpleFacts),
+}
+
+impl LocalFacts {
+    /// Every reference the facts make to one of the file's declarations.
+    fn symbol_references(&self) -> Box<dyn Iterator<Item = LocalSymbol> + '_> {
+        match self {
+            Self::Go(facts) => Box::new(facts.symbol_references()),
+            Self::Simple(facts) => Box::new(facts.symbol_references()),
+        }
+    }
 }
 
 /// Bind the same fact structures to their concrete file for resolution.
@@ -255,14 +439,17 @@ impl FileExtraction {
         }
     }
 
+    /// Bind the extraction to its file: mint a Symbol node and DEFINES
+    /// edge per declaration, and rewrite every local reference and
+    /// position into the global ids and site strings resolution cites.
     pub(super) fn materialise(
         self,
         path: &str,
         file_id: &str,
         graph: &mut Graph,
     ) -> ExtractedFacts {
-        let materialisation = Materialisation { path, file_id };
-        for symbol in self.symbols {
+        let mut symbol_ids = Vec::with_capacity(self.symbols.len());
+        for symbol in &self.symbols {
             let node = symbol.node(path);
             graph.edges.push(Edge {
                 src: file_id.to_string(),
@@ -272,159 +459,34 @@ impl FileExtraction {
                 confidence: 1.0,
                 location: None,
             });
+            symbol_ids.push(node.id.clone());
             graph.nodes.push(node);
         }
+        // In range by construction: `Symbols::declare` mints only indices
+        // of its own list, and deserialization rejects any other.
+        let id = |symbol: LocalSymbol| symbol_ids[symbol.0 as usize].clone();
+        let site = |position: Position| format!("{path}:{}:{}", position.line, position.column);
+        let bind = Binding { file_id, path };
         match self.facts {
-            LocalFacts::Go(facts) => ExtractedFacts::Go(materialisation.go(facts)),
-            LocalFacts::Simple(facts) => ExtractedFacts::Simple(materialisation.simple(facts)),
+            LocalFacts::Go(facts) => ExtractedFacts::Go(bind.to_file(facts.map(&id, &site))),
+            LocalFacts::Simple(facts) => {
+                ExtractedFacts::Simple(bind.to_file(facts.map(&id, &site)))
+            }
         }
     }
 }
 
-struct Materialisation<'a> {
-    path: &'a str,
+struct Binding<'a> {
     file_id: &'a str,
+    path: &'a str,
 }
 
-impl Materialisation<'_> {
-    fn id(&self, reference: LocalSymbolRef) -> String {
-        reference.node(self.path).id
-    }
-
-    fn site(&self, position: Position) -> String {
-        format!("{}:{}:{}", self.path, position.line, position.column)
-    }
-
-    fn bind<F>(&self, facts: F) -> FileFacts<F> {
+impl Binding<'_> {
+    fn to_file<F>(&self, facts: F) -> FileFacts<F> {
         FileFacts {
             file_id: self.file_id.to_string(),
             dir: file_dir(self.path).to_string(),
             facts,
         }
-    }
-
-    fn declarations(&self, declarations: Vec<(String, LocalSymbolRef)>) -> Vec<(String, String)> {
-        declarations
-            .into_iter()
-            .map(|(name, id)| (name, self.id(id)))
-            .collect()
-    }
-
-    fn go(&self, facts: GoFacts) -> GoFileFacts {
-        let GoFacts {
-            imports,
-            calls,
-            embeds,
-            functions,
-            methods,
-            types,
-            has_dot_import,
-        } = facts;
-        self.bind(GoFacts {
-            imports: imports
-                .into_iter()
-                .map(
-                    |GoImport {
-                         local_name,
-                         path,
-                         location,
-                         dot,
-                     }| GoImport {
-                        local_name,
-                        path,
-                        location: self.site(location),
-                        dot,
-                    },
-                )
-                .collect(),
-            calls: calls
-                .into_iter()
-                .map(
-                    |GoCall {
-                         caller_id,
-                         callee,
-                         location,
-                     }| GoCall {
-                        caller_id: self.id(caller_id),
-                        callee,
-                        location: self.site(location),
-                    },
-                )
-                .collect(),
-            embeds: embeds
-                .into_iter()
-                .map(
-                    |GoEmbed {
-                         subject_id,
-                         subject_is_interface,
-                         reference,
-                         location,
-                     }| GoEmbed {
-                        subject_id: self.id(subject_id),
-                        subject_is_interface,
-                        reference,
-                        location: self.site(location),
-                    },
-                )
-                .collect(),
-            functions: self.declarations(functions),
-            methods: methods
-                .into_iter()
-                .map(|GoMethod { receiver, name, id }| GoMethod {
-                    receiver,
-                    name,
-                    id: self.id(id),
-                })
-                .collect(),
-            types: types
-                .into_iter()
-                .map(
-                    |GoType {
-                         name,
-                         id,
-                         interface,
-                     }| GoType {
-                        name,
-                        id: self.id(id),
-                        interface,
-                    },
-                )
-                .collect(),
-            has_dot_import,
-        })
-    }
-
-    fn simple(&self, facts: SimpleFacts) -> SimpleFileFacts {
-        let SimpleFacts {
-            language,
-            imports,
-            calls,
-            declarations,
-        } = facts;
-        self.bind(SimpleFacts {
-            language,
-            imports: imports
-                .into_iter()
-                .map(|SimpleImport { path, location }| SimpleImport {
-                    path,
-                    location: self.site(location),
-                })
-                .collect(),
-            calls: calls
-                .into_iter()
-                .map(
-                    |SimpleCall {
-                         caller_id,
-                         callee,
-                         location,
-                     }| SimpleCall {
-                        caller_id: self.id(caller_id),
-                        callee,
-                        location: self.site(location),
-                    },
-                )
-                .collect(),
-            declarations: self.declarations(declarations),
-        })
     }
 }

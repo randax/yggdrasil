@@ -2,7 +2,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context;
-use yg_shard::{CommitSha, HistoryFacts};
+use yg_oid::ObjectId;
+use yg_shard::HistoryFacts;
 
 use super::facts::parse_history;
 
@@ -23,7 +24,7 @@ pub(crate) async fn is_complete_mirror(git_dir: &Path) -> bool {
 
 /// Rewrites and missing commits make an incremental range unsafe. Treat
 /// any failed local ancestry probe as not-ancestor, including a timeout.
-pub(crate) async fn is_ancestor(git_dir: &Path, previous: &CommitSha, commit: &CommitSha) -> bool {
+pub(crate) async fn is_ancestor(git_dir: &Path, previous: &ObjectId, commit: &ObjectId) -> bool {
     let mut cmd = yg_sync::local_git_command(git_dir);
     cmd.args([
         "merge-base",
@@ -37,14 +38,22 @@ pub(crate) async fn is_ancestor(git_dir: &Path, previous: &CommitSha, commit: &C
     )
 }
 
+/// `git log` ran and rejected the walk.
+#[derive(Debug, thiserror::Error)]
+#[error("reading history for {revision}: git log failed: {diagnostic}")]
+struct GitLogFailed {
+    revision: String,
+    diagnostic: String,
+}
+
 /// Walk all history or only the disjoint previous..head range. Raw author
 /// fields avoid .mailmap reads; --no-renames records a rename as delete+add.
 /// Default --name-only suppresses merge diffs (M0 attributes paths per
 /// non-merge commit) just as the full walk has always done.
 pub(crate) async fn walk_history(
     git_dir: &Path,
-    commit: &CommitSha,
-    previous: Option<&CommitSha>,
+    commit: &ObjectId,
+    previous: Option<&ObjectId>,
 ) -> anyhow::Result<HistoryFacts> {
     let revision = match previous {
         Some(previous) => format!("{previous}..{commit}"),
@@ -72,11 +81,11 @@ pub(crate) async fn walk_history(
         })?
         .context("running git log (is git installed on this worker?)")?;
     if !out.status.success() {
-        return Err(yg_sync::GitExitError::new(
-            "log",
-            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
-        ))
-        .with_context(|| format!("reading history for {revision}"));
+        return Err(GitLogFailed {
+            revision,
+            diagnostic: String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        }
+        .into());
     }
 
     // Parse the raw git output once, at the process boundary and off the

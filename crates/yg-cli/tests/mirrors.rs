@@ -149,6 +149,66 @@ async fn a_server_without_partial_clone_support_indexes_normally() {
     assert_searchable(&h, "FullMirrorFetch").await;
 }
 
+fn blob_filter(mirror: &Path) -> Option<String> {
+    let output = Command::new("git")
+        .arg("--git-dir")
+        .arg(mirror)
+        .args(["config", "--get", "remote.origin.partialclonefilter"])
+        .output()
+        .expect("git must be installed");
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// A server that filters packs but only serves objects it advertised:
+/// what protocol v0/v1 enforces without `uploadpack.allowAnySHA1InWant`.
+/// The worker's request for the tree's blobs by id is refused, however
+/// often it is retried, so the worker must fetch the branches whole.
+#[tokio::test]
+async fn a_server_refusing_blob_requests_is_indexed_through_a_full_mirror() {
+    let fixture = two_versions();
+    git(
+        &fixture.1,
+        &["config", "uploadpack.allowAnySHA1InWant", "false"],
+    );
+    let h = Harness::boot_around(fixture).await;
+    h.add_repo().await;
+    assert!(h.sync.run_once().await.unwrap());
+    let mirror = only_mirror(&h.cache);
+    let old_blob = git(&h.repo_dir, &["rev-parse", "HEAD^:main.go"]);
+    let new_blob = git(&h.repo_dir, &["rev-parse", "HEAD:main.go"]);
+    assert_eq!(blob_filter(&mirror).as_deref(), Some("blob:none"));
+    assert!(!has_object(&mirror, &new_blob), "the clone is blobless");
+    // file:// would negotiate protocol v2, which serves any object.
+    // Pin this mirror's transport to the protocol that enforces the rule.
+    git(&mirror, &["config", "protocol.version", "0"]);
+
+    assert!(h.indexer.run_once().await.unwrap());
+    assert_searchable(&h, "CurrentVersion").await;
+    assert!(has_object(&mirror, &new_blob));
+    assert!(
+        has_object(&mirror, &old_blob),
+        "the fallback fetches the branches with all of their blobs"
+    );
+    assert_eq!(
+        blob_filter(&mirror),
+        None,
+        "the mirror must stay full on later fetches"
+    );
+
+    // The next commit's blobs arrive with the ordinary fetch, so the
+    // indexer has nothing left to request.
+    append_symbol(&h.repo_dir, "AfterFullFallback");
+    let extra_blob = git(&h.repo_dir, &["rev-parse", "HEAD:extra.go"]);
+    h.add_repo().await;
+    assert!(h.sync.run_once().await.unwrap());
+    assert!(has_object(&mirror, &extra_blob));
+    assert!(h.indexer.run_once().await.unwrap());
+    assert_searchable(&h, "AfterFullFallback").await;
+}
+
 #[tokio::test]
 async fn a_missing_mirror_is_rebuilt_on_the_next_fetch() {
     let h = Harness::boot().await;

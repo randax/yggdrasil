@@ -1,5 +1,5 @@
 use super::extraction::{
-    LocalSymbolRef, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
+    LocalSymbol, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
 use super::{
@@ -38,8 +38,8 @@ fn collect_python_top_level_declaration(
             };
             let symbol_name = python_function_symbol_name(declaration, source, name);
             let id = ctx.symbols.declare(&symbol_name);
-            ctx.facts.declarations.push((name.to_string(), id.clone()));
-            collect_python_calls(declaration, source, &id, &mut ctx.facts.calls);
+            ctx.facts.declarations.push((name.to_string(), id));
+            collect_python_calls(declaration, source, id, &mut ctx.facts.calls);
         }
         "assignment" => {
             if has_python_declaration_ancestor(declaration) {
@@ -55,8 +55,8 @@ fn collect_python_top_level_declaration(
                 return;
             };
             let id = ctx.symbols.declare(name);
-            ctx.facts.declarations.push((name.to_string(), id.clone()));
-            collect_python_calls(declaration, source, &id, &mut ctx.facts.calls);
+            ctx.facts.declarations.push((name.to_string(), id));
+            collect_python_calls(declaration, source, id, &mut ctx.facts.calls);
         }
         _ => {}
     }
@@ -131,7 +131,7 @@ fn extract_python_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec<Sim
 fn collect_python_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &LocalSymbolRef,
+    caller_id: LocalSymbol,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in descendants_of_kind_before(declaration, "call", |node| {
@@ -144,7 +144,7 @@ fn collect_python_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.clone(),
+            caller_id,
             callee: callee.to_string(),
             location: site(call),
         });

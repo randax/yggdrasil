@@ -6,14 +6,13 @@ use yg_shard::{Graph, Node, NodeKind, SearchDoc};
 
 use crate::extraction_cache::{ExtractionCache, NoopCache};
 use crate::metrics::ExtractionCounts;
-use crate::resolve;
 
 use language::{LANGUAGE_PACKS, LanguagePack};
 
 pub(crate) use extraction::FileExtraction;
 use extraction::{
-    ExtractedFacts, LocalFacts, SimpleExtractionCtx, SimpleFacts, SimpleImport, SimpleLanguageTag,
-    Symbols,
+    ExtractedFacts, GoFileFacts, LocalFacts, SimpleExtractionCtx, SimpleFacts, SimpleFileFacts,
+    SimpleImport, SimpleLanguageTag, Symbols,
 };
 
 mod ecmascript;
@@ -23,9 +22,6 @@ mod java;
 mod language;
 mod python;
 mod rust;
-mod timing;
-
-pub(crate) use timing::{PassProgress, PassRecording, PassTimings};
 
 #[cfg(test)]
 mod cache_tests;
@@ -47,100 +43,123 @@ enum FileDegradation {
     Read(std::io::Error),
 }
 
+/// Everything phase 1 learned from the checkout, owned so phase 2 can run
+/// after the checkout is gone: the File and Symbol nodes with their
+/// DEFINES edges, each file's facts awaiting repo-wide resolution, and
+/// the text of every file for the full-text segment.
+pub(crate) struct ParsedCheckout {
+    graph: Graph,
+    go_files: Vec<GoFileFacts>,
+    simple_files: Vec<SimpleFileFacts>,
+    /// `(directory, module path)` of every go.mod.
+    modules: Vec<(String, String)>,
+    /// Valid UTF-8 only (a binary blob is searchable by name alone),
+    /// keyed by repo-relative path.
+    file_text: HashMap<String, String>,
+    extractions: ExtractionCounts,
+}
+
+/// The finished pass: the graph segment's contents, its full-text
+/// documents, and how phase 1 obtained each file's facts.
+pub(crate) struct PassOutput {
+    pub(crate) graph: Graph,
+    pub(crate) search_docs: Vec<SearchDoc>,
+    pub(crate) extractions: ExtractionCounts,
+}
+
 /// The syntactic pass: walk a materialized checkout and build its graph
 /// segment. Every file becomes a File node; Go files additionally yield
 /// Symbols and DEFINES edges via tree-sitter (ADR 0002) plus heuristic
 /// CALLS / IMPORTS / EXTENDS / IMPLEMENTS edges (ADR 0006).
 ///
-/// Phase 1 parses one file at a time, mints its Symbols, and distills
-/// the parse tree into compact `GoFileFacts` — tree and source are
+/// Phase 1 (`parse`) parses one file at a time, mints its Symbols, and
+/// distills the parse tree into compact facts — tree and source are
 /// released before the next file parses, so memory scales with facts
 /// (names and positions), never with a monorepo's worth of parse trees.
-/// Phase 2 resolves the facts repo-wide; it cannot run until every file
-/// is parsed.
+/// Phase 2 (`resolve`) resolves the facts repo-wide; it cannot run
+/// until every file is parsed.
 pub fn syntactic_pass(root: &Path) -> anyhow::Result<(Graph, Vec<SearchDoc>)> {
-    let (graph, docs, _) = timed_syntactic_pass(root, &PassProgress::default())?;
-    Ok((graph, docs))
+    let output = resolve(parse(root, &mut NoopCache)?);
+    Ok((output.graph, output.search_docs))
 }
 
-pub(crate) fn timed_syntactic_pass(
+/// Phase 1: walk the checkout, read every file once, and extract each
+/// source file's facts — from `cache` when its exact bytes were parsed
+/// before. Entries this pass did not use are swept once the walk is done.
+pub(crate) fn parse(
     root: &Path,
-    progress: &PassProgress,
-) -> anyhow::Result<(Graph, Vec<SearchDoc>, PassTimings)> {
-    let (graph, docs, timings, _) = timed_syntactic_pass_cached(root, progress, &mut NoopCache)?;
-    Ok((graph, docs, timings))
-}
-
-pub(crate) fn timed_syntactic_pass_cached(
-    root: &Path,
-    progress: &PassProgress,
     cache: &mut dyn ExtractionCache,
-) -> anyhow::Result<(Graph, Vec<SearchDoc>, PassTimings, ExtractionCounts)> {
-    syntactic_pass_with_cache_io(
+) -> anyhow::Result<ParsedCheckout> {
+    parse_with_io(
         root,
-        progress,
         cache,
-        |path, degradation| match degradation {
-            FileDegradation::Stat(error) => {
-                tracing::warn!(path = %path.display(), error = %error, "unable to stat file; skipping contents");
-            }
-            FileDegradation::Oversized { bytes } => {
-                tracing::warn!(
-                    path = %path.display(),
-                    bytes,
-                    cap = MAX_SOURCE_FILE_BYTES,
-                    "file exceeds the syntactic-pass size cap; skipping contents"
-                );
-            }
-            FileDegradation::Read(error) => {
-                tracing::warn!(path = %path.display(), error = %error, "unable to read file; skipping contents");
-            }
-        },
+        log_degradation,
         |path: &Path| std::fs::metadata(path),
         |path: &Path| std::fs::read(path),
     )
 }
 
-#[cfg(test)]
-fn syntactic_pass_with_io<F, M, R>(
-    root: &Path,
-    progress: &PassProgress,
-    report_degradation: F,
-    metadata: M,
-    read: R,
-) -> anyhow::Result<(Graph, Vec<SearchDoc>, PassTimings)>
-where
-    F: FnMut(&Path, &FileDegradation),
-    M: FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
-    R: FnMut(&Path) -> std::io::Result<Vec<u8>>,
-{
-    let (graph, docs, timings, _) = syntactic_pass_with_cache_io(
-        root,
-        progress,
-        &mut NoopCache,
-        report_degradation,
-        metadata,
-        read,
-    )?;
-    Ok((graph, docs, timings))
+/// Phase 2: resolve every file's facts against the whole repo and
+/// assemble the full-text documents.
+pub(crate) fn resolve(parsed: ParsedCheckout) -> PassOutput {
+    let ParsedCheckout {
+        mut graph,
+        go_files,
+        simple_files,
+        modules,
+        file_text,
+        extractions,
+    } = parsed;
+    crate::resolve::emit_edges(&go_files, &simple_files, &modules, &mut graph);
+    let search_docs = build_search_docs(&graph, &file_text);
+    PassOutput {
+        graph,
+        search_docs,
+        extractions,
+    }
 }
 
-fn syntactic_pass_with_cache_io<F, M, R>(
+fn log_degradation(path: &Path, degradation: &FileDegradation) {
+    match degradation {
+        FileDegradation::Stat(error) => {
+            tracing::warn!(path = %path.display(), error = %error, "unable to stat file; skipping contents");
+        }
+        FileDegradation::Oversized { bytes } => {
+            tracing::warn!(
+                path = %path.display(),
+                bytes,
+                cap = MAX_SOURCE_FILE_BYTES,
+                "file exceeds the syntactic-pass size cap; skipping contents"
+            );
+        }
+        FileDegradation::Read(error) => {
+            tracing::warn!(path = %path.display(), error = %error, "unable to read file; skipping contents");
+        }
+    }
+}
+
+/// [`parse`] with its filesystem access and degradation reporting
+/// injected, so tests can fail individual reads.
+fn parse_with_io<F, M, R>(
     root: &Path,
-    progress: &PassProgress,
     cache: &mut dyn ExtractionCache,
     mut report_degradation: F,
     mut metadata: M,
     mut read: R,
-) -> anyhow::Result<(Graph, Vec<SearchDoc>, PassTimings, ExtractionCounts)>
+) -> anyhow::Result<ParsedCheckout>
 where
     F: FnMut(&Path, &FileDegradation),
     M: FnMut(&Path) -> std::io::Result<std::fs::Metadata>,
     R: FnMut(&Path) -> std::io::Result<Vec<u8>>,
 {
-    let clock = progress.start();
-    let mut counts = ExtractionCounts::default();
-    let mut graph = Graph::default();
+    let mut parsed = ParsedCheckout {
+        graph: Graph::default(),
+        go_files: Vec::new(),
+        simple_files: Vec::new(),
+        modules: Vec::new(),
+        file_text: HashMap::new(),
+        extractions: ExtractionCounts::default(),
+    };
     let mut paths = Vec::new();
     collect_files(root, root, &mut paths)?;
     // Walk order must not depend on the filesystem: the graph segment is
@@ -150,25 +169,17 @@ where
         .iter()
         .map(LanguagePack::load)
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut files = Vec::new();
-    let mut simple_files = Vec::new();
-    let mut modules = Vec::new();
-    // The text of each file, for the full-text segment — valid UTF-8 only
-    // (a binary blob is searchable by name alone), keyed by repo-relative
-    // path so the Symbol/File documents can be assembled once the graph is
-    // built.
-    let mut file_text: HashMap<String, String> = HashMap::new();
     for FileEntry { path, is_symlink } in paths {
         let file = Node::file(&path);
         let file_id = file.id.clone();
-        graph.nodes.push(file);
+        parsed.graph.nodes.push(file);
         // Symlinks stay content-unread: their target can point anywhere,
         // including outside the checkout.
         if is_symlink {
             continue;
         }
-        // Read once: the bytes feed both the Go parse and the full-text
-        // body. Other passes read only Go and go.mod, but the segment
+        // Read once: the bytes feed both the parse and the full-text
+        // body. Only source files and go.mod are parsed, but the segment
         // indexes every file's text (code and markdown alike).
         let full_path = root.join(&path);
         let metadata = match metadata(&full_path) {
@@ -195,10 +206,12 @@ where
             }
         };
         if let Some(pack) = packs.iter_mut().find(|pack| pack.handles(&path)) {
-            if let Some(extraction) = pack.extract_cached(&path, &bytes, cache, &mut counts) {
-                match extraction.materialise(&path, &file_id, &mut graph) {
-                    ExtractedFacts::Go(facts) => files.push(facts),
-                    ExtractedFacts::Simple(facts) => simple_files.push(facts),
+            if let Some(extraction) =
+                pack.extract_cached(&path, &bytes, cache, &mut parsed.extractions)
+            {
+                match extraction.materialise(&path, &file_id, &mut parsed.graph) {
+                    ExtractedFacts::Go(facts) => parsed.go_files.push(facts),
+                    ExtractedFacts::Simple(facts) => parsed.simple_files.push(facts),
                 }
             }
         } else if path == "go.mod" || path.ends_with("/go.mod") {
@@ -206,7 +219,7 @@ where
             // file named go.mod must cost module resolution at worst —
             // a failed pass would retry forever, identically.
             if let Some(module) = go_mod_module(&String::from_utf8_lossy(&bytes)) {
-                modules.push((file_dir(&path).to_string(), module));
+                parsed.modules.push((file_dir(&path).to_string(), module));
             }
         }
         if let Ok(text) = String::from_utf8(bytes) {
@@ -218,15 +231,11 @@ where
                     "truncating an oversized file body for the full-text segment"
                 );
             }
-            file_text.insert(path, cap_body(text));
+            parsed.file_text.insert(path, cap_body(text));
         }
     }
-    clock.start_resolve();
-    resolve::emit_edges(&files, &simple_files, &modules, &mut graph);
-    let search_docs = build_search_docs(&graph, &file_text);
-    let timings = clock.finish();
     cache.sweep();
-    Ok((graph, search_docs, timings, counts))
+    Ok(parsed)
 }
 
 /// The full-text documents for a built graph: one per Symbol (searchable

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use yg_shard::{EdgeKind, Graph, SearchDoc};
 
-use super::{LANGUAGE_PACKS, PassProgress, syntactic_pass, timed_syntactic_pass_cached};
+use super::{LANGUAGE_PACKS, parse, resolve, syntactic_pass};
 use crate::extraction_cache::DirectoryCache;
 use crate::metrics::ExtractionCounts;
 
@@ -15,13 +15,9 @@ fn write_files(root: &Path, files: &[(&str, &str)]) {
 }
 
 fn cached_pass(root: &Path, cache: &Path) -> (Graph, Vec<SearchDoc>, ExtractionCounts) {
-    let (graph, docs, _, counts) = timed_syntactic_pass_cached(
-        root,
-        &PassProgress::default(),
-        &mut DirectoryCache::new(cache.to_path_buf()),
-    )
-    .unwrap();
-    (graph, docs, counts)
+    let mut cache = DirectoryCache::new(cache.to_path_buf());
+    let output = resolve(parse(root, &mut cache).unwrap());
+    (output.graph, output.search_docs, output.extractions)
 }
 
 fn assert_docs_equal(left: &[SearchDoc], right: &[SearchDoc]) {
@@ -158,20 +154,28 @@ fn language_packs_do_not_share_identical_bytes() {
 fn extractor_versions_guard_serialized_facts() {
     use sha2::{Digest, Sha256};
 
-    for pack in LANGUAGE_PACKS {
-        let source = pack.version_corpus;
-        let facts = pack
-            .load()
-            .unwrap()
-            .extract("version corpus", source)
-            .unwrap();
-        let digest = hex::encode(Sha256::digest(serde_json::to_vec(&facts).unwrap()));
-        assert_eq!(
-            digest, pack.expected_extraction_digest,
-            "{} extractor output changed: bump extractor_version ({}) and update expected_extraction_digest",
-            pack.grammar_name, pack.extractor_version
-        );
-    }
+    let changed: Vec<String> = LANGUAGE_PACKS
+        .iter()
+        .filter_map(|pack| {
+            let facts = pack
+                .load()
+                .unwrap()
+                .extract("version corpus", pack.version_corpus)
+                .unwrap();
+            let digest = hex::encode(Sha256::digest(serde_json::to_vec(&facts).unwrap()));
+            (digest != pack.expected_extraction_digest).then(|| {
+                format!(
+                    "{} (extractor_version {}): {digest}",
+                    pack.grammar_name, pack.extractor_version
+                )
+            })
+        })
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "extractor output changed — bump extractor_version and update \
+         expected_extraction_digest for: {changed:#?}"
+    );
 }
 
 #[test]

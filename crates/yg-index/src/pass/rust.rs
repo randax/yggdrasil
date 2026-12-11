@@ -1,5 +1,5 @@
 use super::extraction::{
-    LocalSymbolRef, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
+    LocalSymbol, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
 use super::{
@@ -25,14 +25,11 @@ pub(super) fn extract_rust(root: tree_sitter::Node<'_>, source: &[u8]) -> FileEx
                         let symbol_name =
                             rust_declaration_symbol_name(declaration, context.source, name);
                         let id = context.symbols.declare(&symbol_name);
-                        context
-                            .facts
-                            .declarations
-                            .push((name.to_string(), id.clone()));
+                        context.facts.declarations.push((name.to_string(), id));
                         collect_rust_calls(
                             declaration,
                             context.source,
-                            &id,
+                            id,
                             &mut context.facts.calls,
                         );
                     }
@@ -122,7 +119,7 @@ fn rust_use_root<'a>(node: tree_sitter::Node<'_>, source: &'a [u8]) -> Option<&'
 fn collect_rust_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &LocalSymbolRef,
+    caller_id: LocalSymbol,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in
@@ -135,7 +132,7 @@ fn collect_rust_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.clone(),
+            caller_id,
             callee: callee.to_string(),
             location: site(call),
         });

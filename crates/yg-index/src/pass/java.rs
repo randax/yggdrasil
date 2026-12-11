@@ -1,5 +1,5 @@
 use super::extraction::{
-    LocalSymbolRef, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
+    LocalSymbol, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
 use super::{
@@ -59,8 +59,8 @@ fn collect_java_declaration(
             };
             let symbol_name = java_member_symbol_name(declaration, ctx.source, name);
             let id = ctx.symbols.declare(&symbol_name);
-            ctx.facts.declarations.push((name.to_string(), id.clone()));
-            collect_java_calls(declaration, ctx.source, &id, &mut ctx.facts.calls);
+            ctx.facts.declarations.push((name.to_string(), id));
+            collect_java_calls(declaration, ctx.source, id, &mut ctx.facts.calls);
         }
         "field_declaration" => {
             let mut cursor = declaration.walk();
@@ -70,8 +70,8 @@ fn collect_java_declaration(
                 };
                 let symbol_name = java_member_symbol_name(declaration, ctx.source, name);
                 let id = ctx.symbols.declare(&symbol_name);
-                ctx.facts.declarations.push((name.to_string(), id.clone()));
-                collect_java_calls(declarator, ctx.source, &id, &mut ctx.facts.calls);
+                ctx.facts.declarations.push((name.to_string(), id));
+                collect_java_calls(declarator, ctx.source, id, &mut ctx.facts.calls);
             }
         }
         _ => {}
@@ -124,7 +124,7 @@ fn extract_java_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec<Simpl
 fn collect_java_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &LocalSymbolRef,
+    caller_id: LocalSymbol,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in descendants_of_kind_before(declaration, "method_invocation", |node| {
@@ -140,7 +140,7 @@ fn collect_java_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.clone(),
+            caller_id,
             callee: callee.to_string(),
             location: site(call),
         });
@@ -155,7 +155,7 @@ fn collect_java_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.clone(),
+            caller_id,
             callee: callee.to_string(),
             location: site(call),
         });

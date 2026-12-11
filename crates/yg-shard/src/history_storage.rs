@@ -4,21 +4,37 @@ use anyhow::Context;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use yg_oid::ObjectId;
 
-use crate::{CommitSha, HistoryFacts, history_facts_key};
+use crate::{HistoryFacts, history_facts_key};
 
 /// The facts format evolves independently of the served Shard schema.
 const FORMAT_VERSION: u32 = 1;
 const DIGEST_BYTES: usize = 32;
+
+/// The revision a facts object was built for. It names the object's key
+/// and is stored inside it, so facts are only ever read back as the
+/// history of exactly this repo, revision and head.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryFactsId {
+    pub repo_id: i64,
+    pub revision: String,
+    pub head: ObjectId,
+}
+
+impl HistoryFactsId {
+    fn key(&self) -> String {
+        history_facts_key(self.repo_id, &self.revision)
+    }
+}
 
 /// Including the revision identity inside the digest prevents a foreign but
 /// otherwise intact object's facts from being used as the range's base.
 #[derive(Serialize, Deserialize)]
 struct Envelope<F> {
     version: u32,
-    repo_id: i64,
-    revision: String,
-    head: CommitSha,
+    #[serde(flatten)]
+    id: HistoryFactsId,
     facts: F,
 }
 
@@ -33,27 +49,15 @@ fn pack(envelope: &Envelope<impl Serialize>) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn encode(
-    repo_id: i64,
-    revision: &str,
-    head: &CommitSha,
-    facts: &HistoryFacts,
-) -> anyhow::Result<Vec<u8>> {
+fn encode(id: &HistoryFactsId, facts: &HistoryFacts) -> anyhow::Result<Vec<u8>> {
     pack(&Envelope {
         version: FORMAT_VERSION,
-        repo_id,
-        revision: revision.into(),
-        head: head.clone(),
+        id: id.clone(),
         facts,
     })
 }
 
-fn decode(
-    bytes: &[u8],
-    repo_id: i64,
-    revision: &str,
-    head: &CommitSha,
-) -> anyhow::Result<HistoryFacts> {
+fn decode(bytes: &[u8], id: &HistoryFactsId) -> anyhow::Result<HistoryFacts> {
     let (digest, compressed) = bytes
         .split_at_checked(DIGEST_BYTES)
         .context("truncated history facts object")?;
@@ -61,7 +65,9 @@ fn decode(
         digest == Sha256::digest(compressed).as_slice(),
         "history facts digest mismatch"
     );
-    let decoder = zstd::stream::read::Decoder::new(compressed)?;
+    // serde_json pulls single bytes from its reader; without the buffer
+    // every one of them would be a call into the decompressor.
+    let decoder = std::io::BufReader::new(zstd::stream::read::Decoder::new(compressed)?);
     let envelope: Envelope<HistoryFacts> = serde_json::from_reader(decoder)?;
     anyhow::ensure!(
         envelope.version == FORMAT_VERSION,
@@ -69,7 +75,7 @@ fn decode(
         envelope.version
     );
     anyhow::ensure!(
-        envelope.repo_id == repo_id && envelope.revision == revision && &envelope.head == head,
+        &envelope.id == id,
         "history facts object does not describe the expected revision"
     );
     Ok(envelope.facts)
@@ -80,19 +86,15 @@ fn decode(
 /// full history walk on absence or any error.
 pub async fn read_history_facts(
     store: &dyn ObjectStore,
-    repo_id: i64,
-    revision: &str,
-    head: &CommitSha,
+    id: &HistoryFactsId,
 ) -> anyhow::Result<Option<HistoryFacts>> {
-    let key = history_facts_key(repo_id, revision);
-    let bytes = match store.get(&key.into()).await {
+    let bytes = match store.get(&id.key().into()).await {
         Ok(result) => result.bytes().await.context("downloading history facts")?,
         Err(object_store::Error::NotFound { .. }) => return Ok(None),
         Err(error) => return Err(error).context("reading history facts"),
     };
-    let revision = revision.to_owned();
-    let head = head.clone();
-    let facts = tokio::task::spawn_blocking(move || decode(&bytes, repo_id, &revision, &head))
+    let id = id.clone();
+    let facts = tokio::task::spawn_blocking(move || decode(&bytes, &id))
         .await
         .context("history facts decoding task panicked")??;
     Ok(Some(facts))
@@ -102,15 +104,11 @@ pub async fn read_history_facts(
 /// contract as the served segments. A previous attempt's facts are immutable.
 pub(super) async fn write_history_facts(
     store: &dyn ObjectStore,
-    repo_id: i64,
-    revision: &str,
-    head: &CommitSha,
+    id: HistoryFactsId,
     facts: HistoryFacts,
 ) -> anyhow::Result<()> {
-    let key = history_facts_key(repo_id, revision);
-    let revision = revision.to_owned();
-    let head = head.clone();
-    let bytes = tokio::task::spawn_blocking(move || encode(repo_id, &revision, &head, &facts))
+    let key = id.key();
+    let bytes = tokio::task::spawn_blocking(move || encode(&id, &facts))
         .await
         .context("history facts encoding task panicked")??;
     let create_only = PutOptions {
@@ -133,84 +131,86 @@ mod tests {
     const REPO_ID: i64 = 37;
     const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-    fn example_facts() -> HistoryFacts {
-        HistoryFacts {
-            commits: vec![CommitFact {
-                sha: CommitSha::try_from(HEAD).unwrap(),
-                committed_at: 42,
-                author_name: "Author".into(),
-                author_email: "author@example.com".into(),
-                subject: "Rename a file".into(),
-                paths: vec!["old.rs".into(), "new.rs".into()],
-            }],
+    fn id(repo_id: i64, revision: &str, head: &str) -> HistoryFactsId {
+        HistoryFactsId {
+            repo_id,
+            revision: revision.into(),
+            head: ObjectId::try_from(head).unwrap(),
         }
+    }
+
+    fn example_commit(subject: &str) -> CommitFact {
+        CommitFact {
+            sha: ObjectId::try_from(HEAD).unwrap(),
+            committed_at: 42,
+            author_name: "Author".into(),
+            author_email: "author@example.com".into(),
+            subject: subject.into(),
+            paths: vec!["old.rs".into(), "new.rs".into()],
+        }
+    }
+
+    fn example_facts() -> HistoryFacts {
+        HistoryFacts::new(vec![example_commit("Rename a file")])
     }
 
     #[test]
     fn history_object_round_trips_and_binds_identity() {
         let facts = example_facts();
-        let head = CommitSha::try_from(HEAD).unwrap();
-        let bytes = encode(REPO_ID, "revision", &head, &facts).unwrap();
-        assert_eq!(decode(&bytes, REPO_ID, "revision", &head).unwrap(), facts);
-        assert!(decode(&bytes, REPO_ID + 1, "revision", &head).is_err());
-        assert!(decode(&bytes, REPO_ID, "different-revision", &head).is_err());
-        let different_head =
-            CommitSha::try_from("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb").unwrap();
-        assert!(decode(&bytes, REPO_ID, "revision", &different_head).is_err());
+        let bytes = encode(&id(REPO_ID, "revision", HEAD), &facts).unwrap();
+        assert_eq!(
+            decode(&bytes, &id(REPO_ID, "revision", HEAD)).unwrap(),
+            facts
+        );
+        assert!(decode(&bytes, &id(REPO_ID + 1, "revision", HEAD)).is_err());
+        assert!(decode(&bytes, &id(REPO_ID, "different-revision", HEAD)).is_err());
+        let different_head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        assert!(decode(&bytes, &id(REPO_ID, "revision", different_head)).is_err());
     }
 
     #[test]
     fn rejects_corrupted_or_truncated_objects() {
-        let head = CommitSha::try_from(HEAD).unwrap();
-        let mut bytes = encode(REPO_ID, "rev", &head, &example_facts()).unwrap();
-        assert!(decode(&bytes[..bytes.len() - 1], REPO_ID, "rev", &head).is_err());
+        let id = id(REPO_ID, "rev", HEAD);
+        let mut bytes = encode(&id, &example_facts()).unwrap();
+        assert!(decode(&bytes[..bytes.len() - 1], &id).is_err());
         let last = bytes.last_mut().unwrap();
         *last ^= 1;
-        assert!(decode(&bytes, REPO_ID, "rev", &head).is_err());
-        assert!(decode(&bytes[..20], REPO_ID, "rev", &head).is_err());
+        assert!(decode(&bytes, &id).is_err());
+        assert!(decode(&bytes[..20], &id).is_err());
     }
 
     #[test]
     fn rejects_a_valid_object_with_an_unknown_format_version() {
-        let head = CommitSha::try_from(HEAD).unwrap();
+        let id = id(REPO_ID, "rev", HEAD);
         let envelope = Envelope {
             version: FORMAT_VERSION + 1,
-            repo_id: REPO_ID,
-            revision: "rev".into(),
-            head: head.clone(),
+            id: id.clone(),
             facts: example_facts(),
         };
         let bytes = pack(&envelope).unwrap();
-        assert!(decode(&bytes, REPO_ID, "rev", &head).is_err());
+        assert!(decode(&bytes, &id).is_err());
     }
 
     #[tokio::test]
     async fn facts_are_create_only() {
         let store = object_store::memory::InMemory::new();
-        let head = CommitSha::try_from(HEAD).unwrap();
+        let id = id(REPO_ID, "rev", HEAD);
         let facts = example_facts();
-        write_history_facts(&store, REPO_ID, "rev", &head, facts.clone())
+        write_history_facts(&store, id.clone(), facts.clone())
             .await
             .unwrap();
 
-        let mut replacement = facts.clone();
-        replacement.commits[0].subject = "Different subject".into();
-        write_history_facts(&store, REPO_ID, "rev", &head, replacement)
+        let replacement = HistoryFacts::new(vec![example_commit("Different subject")]);
+        write_history_facts(&store, id.clone(), replacement)
             .await
             .unwrap();
 
-        assert_eq!(
-            read_history_facts(&store, REPO_ID, "rev", &head)
-                .await
-                .unwrap(),
-            Some(facts)
-        );
+        assert_eq!(read_history_facts(&store, &id).await.unwrap(), Some(facts));
     }
 
     #[tokio::test]
     async fn publication_keeps_facts_private_and_deletes_them_with_the_revision() {
         let store = object_store::memory::InMemory::new();
-        let head = CommitSha::try_from(HEAD).unwrap();
         let facts = example_facts();
         let prepared = prepare_shard(Graph::default(), Vec::new())
             .await
@@ -220,13 +220,9 @@ mod tests {
             .await
             .unwrap();
         let revision = &published.revision;
+        let id = id(REPO_ID, revision, HEAD);
 
-        assert_eq!(
-            read_history_facts(&store, REPO_ID, revision, &head)
-                .await
-                .unwrap(),
-            Some(facts)
-        );
+        assert_eq!(read_history_facts(&store, &id).await.unwrap(), Some(facts));
         let bytes = store
             .get(&manifest_key(REPO_ID, revision).into())
             .await
@@ -238,11 +234,6 @@ mod tests {
         assert_eq!(manifest.segments.len(), 2);
 
         delete_shard(&store, REPO_ID, revision).await.unwrap();
-        assert_eq!(
-            read_history_facts(&store, REPO_ID, revision, &head)
-                .await
-                .unwrap(),
-            None
-        );
+        assert_eq!(read_history_facts(&store, &id).await.unwrap(), None);
     }
 }

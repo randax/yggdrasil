@@ -1,6 +1,41 @@
 use widgets::Widget;
 use crate::helper;
+use super::sibling::{first, second as renamed};
+use std::collections::*;
+pub use self::nested::exported;
+extern crate legacy;
+
+const LIMIT: usize = 12;
+static NAME: &str = "thing";
+type Alias = Vec<Thing>;
+
 struct Thing;
-impl Thing { fn render(&self) { helper(); } }
+enum State { Ready, Done(u8) }
+struct Generic<T> { value: T }
+
+trait Render {
+    fn render(&self);
+    fn describe(&self) -> String { helper(); String::new() }
+}
+
+impl Thing {
+    const SIZE: usize = compute();
+    fn new() -> Self { Thing }
+    fn render(&self) { helper(); self.describe(); Widget::draw(self); }
+}
+
+impl Render for Thing {
+    fn render(&self) { first(); }
+}
+
+impl<T> Generic<T> {
+    fn get(&self) -> &T { renamed(); &self.value }
+}
+
 fn target() {}
-fn outer() { fn inner() { target(); } }
+fn outer() { fn inner() { target(); } inner(); let closure = || helper(); closure(); }
+fn target() { macro_call!(target()); }
+
+mod nested {
+    pub fn exported() { super::target(); }
+}

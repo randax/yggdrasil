@@ -2,18 +2,15 @@ use std::collections::HashSet;
 
 use yg_shard::{Edge, EdgeKind, Graph, HistoryFacts, Node, NodeKind, Provenance};
 
-use super::facts::commit_order;
-
 /// Build every Commit and Contributor and every unfiltered TOUCHES edge.
-/// The newest commit by committer date (then ascending sha) supplies a
-/// Contributor's display name, independently of git traversal order.
-/// Projection onto the current tree happens only in `merge_history`.
+/// Facts arrive in canonical order, so the newest commit by committer
+/// date (then ascending sha) supplies a Contributor's display name,
+/// independently of git traversal order. Projection onto the current
+/// tree happens only in `merge_history`.
 pub(crate) fn graph_from_facts(facts: &HistoryFacts) -> Graph {
     let mut graph = Graph::default();
-    let mut commits: Vec<_> = facts.commits.iter().collect();
-    commits.sort_unstable_by(|a, b| commit_order(a, b));
     let mut seen_contributors = HashSet::new();
-    for commit in commits {
+    for commit in facts.commits() {
         let node = Node::commit(commit.sha.as_str(), &commit.subject, commit.committed_at);
         let commit_id = node.id.clone();
         graph.nodes.push(node);
@@ -36,9 +33,7 @@ pub(crate) fn graph_from_facts(facts: &HistoryFacts) -> Graph {
                 location: None,
             });
         }
-        let mut paths: Vec<_> = commit.paths.iter().filter(|p| !p.is_empty()).collect();
-        paths.sort_unstable();
-        for path in paths {
+        for path in commit.paths.iter().filter(|path| !path.is_empty()) {
             graph.edges.push(Edge {
                 src: commit_id.clone(),
                 dst: Node::file(path).id,

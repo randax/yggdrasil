@@ -3,7 +3,10 @@ use std::path::PathBuf;
 
 use yg_shard::{Edge, EdgeKind, Graph, NodeKind};
 
-use super::{FileDegradation, MAX_SOURCE_FILE_BYTES, syntactic_pass, syntactic_pass_with_io};
+use super::{
+    FileDegradation, MAX_SOURCE_FILE_BYTES, PassOutput, parse_with_io, resolve, syntactic_pass,
+};
+use crate::extraction_cache::NoopCache;
 
 struct LanguageFixture {
     name: &'static str,
@@ -456,9 +459,9 @@ fn oversized_and_unreadable_files_warn_and_retain_file_nodes() {
 
     let mut warnings = Vec::new();
     let mut reads = Vec::new();
-    let (graph, search_docs, timings) = syntactic_pass_with_io(
+    let parsed = parse_with_io(
         dir.path(),
-        &super::PassProgress::default(),
+        &mut NoopCache,
         |path, degradation| {
             let kind = match degradation {
                 FileDegradation::Stat(_) => "stat",
@@ -486,8 +489,9 @@ fn oversized_and_unreadable_files_warn_and_retain_file_nodes() {
         },
     )
     .expect("per-file degradation must not abort the index job");
-    assert!(timings.parse.is_some());
-    assert!(timings.resolve.is_some());
+    let PassOutput {
+        graph, search_docs, ..
+    } = resolve(parsed);
 
     let files = graph
         .nodes

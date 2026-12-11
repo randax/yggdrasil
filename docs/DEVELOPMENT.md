@@ -6,7 +6,8 @@ upgrades, see [Deployment](DEPLOYMENT.md).
 ## Prerequisites
 
 - Rust (stable — `rust-toolchain.toml` pins the channel and pulls in rustfmt + clippy)
-- Git 2.45 or newer (workers disable implicit promisor fetches)
+- Git 2.45 or newer (workers disable implicit promisor fetches, and refuse
+  to start with an older git)
 - Docker with the compose plugin
 
 ## Dev services
@@ -184,35 +185,50 @@ operations. Workers retain bare mirrors and fetch incrementally; new mirrors
 request blobless partial clones (servers without filter support send a full
 clone). Index jobs use clone/fetch to repair missing, stale or damaged mirrors,
 and record the single batch fetching missing current-tree blobs under fetch.
-History and archive git commands disable lazy fetching, so they do not make
-network requests for git objects.
+A server that filters packs but refuses requests for individual blobs
+(protocol v0/v1 without `uploadpack.allowAnySHA1InWant`) cannot serve that
+batch: the index job then refetches the branches with all of their blobs,
+also under fetch, and the mirror stays a full one from then on.
+A mirror is re-cloned only when it is damaged: its skeleton is missing, a
+failed local read was followed by a failing `git fsck`, or a failed fetch
+was followed by a failing `git fsck --connectivity-only`. A fetch that fails
+against a healthy mirror (a stalled transfer, a dangling remote HEAD) fails
+the job with the fetch's own error and keeps the mirror.
+No git command a worker runs fetches lazily, so reading history or archiving
+a tree never makes a network request for git objects.
 `upload` measures Shard publication to object storage; `publish` measures
 control-plane settlement. `other` accounts for everything not explicitly timed,
 including mirror-lock waits. Summing stage `_sum` values for a kind gives its
 job-duration `_sum` (for completed attempts, apart from scrape interleaving).
-Stage counts only advance for stages actually attempted (or `other` for each
-reported job), so a skipped stage remains at zero until it runs.
+A job observes each stage at most once: time spent in a stage it enters more
+than once (an index job's mirror fetch and its blob fetch are both `fetch`)
+is summed into one observation, so a stage's `_count` is the number of jobs
+that entered it. Stage counts only advance for stages actually attempted (or
+`other` for each reported job), so a skipped stage remains at zero until it
+runs.
 
 The index worker exposes two history counters:
 
-- `yggdrasil_index_history_walks_total{mode="full"|"incremental"|"reused"}`
-  counts completed history extraction by strategy, including reuse of the
-  stored facts for an unchanged head. All three series start at zero.
-  A previously published immutable revision can bypass the history stage
+- `yggdrasil_index_history_walks_total{mode="full"|"incremental"}`
+  counts completed history extraction by strategy. Both series start at zero.
+  A previously published immutable revision bypasses the history stage
   entirely; this publication fast path does not increment either counter.
 - `yggdrasil_index_history_commits_walked_total` counts commits freshly walked
   by git log, not those loaded from stored facts. Incremental walks add only
-  newly reachable commits; a reused walk adds zero.
+  newly reachable commits.
 
 These process-local counters and the history stage timing distinguish
 incremental history from a full walk (for example, on the first index or
 after a history rewrite).
 
 `yggdrasil_index_file_extractions_total{source="parsed"|"cached"}` counts
-syntactic file extractions by source. Both series start at zero. When its
-syntactic pass completes, the job adds one count per parsed or cache-served
-source file, even if it later fails to publish. Unchanged files and identical
-content moved to a different path can reuse the worker-local extraction cache.
+syntactic file extractions by source. Both series start at zero. It counts
+the files of completed passes only: when its syntactic pass completes, the job
+adds one count per parsed or cache-served source file, even if it later fails
+to publish, while a pass that fails or is cancelled part-way adds nothing.
+Unchanged files and identical content moved to a different path can reuse the
+worker-local extraction cache. An extraction whose cache entry would exceed
+4 MiB is not stored, so such a file counts as `parsed` in every pass.
 The `parse` stage includes the cache lookups and materialisation; resolution
 still runs over the complete current tree. A publication fast path that skips the
 syntactic pass does not increment this counter.

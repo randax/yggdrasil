@@ -6,14 +6,22 @@ mod key;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use crate::pass::FileExtraction;
 
 #[cfg(test)]
-use key::GrammarVersion;
-pub(crate) use key::{ContentId, ExtractionKey, LanguagePackId};
+use key::GrammarIdentity;
+pub(crate) use key::{ExtractionKey, ExtractorIdentity, LanguagePackId};
+
+/// Largest encoded entry the cache stores. Extractions are linear in
+/// their source, but with a much larger constant for sources that are
+/// little besides call sites, and every repo's entries share the git
+/// cache volume with every mirror: a source whose extraction would
+/// exceed this is not cached and is simply parsed again by each pass.
+/// Four times the pass's own cap on the source it reads.
+pub(crate) const MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) trait ExtractionCache {
     fn get(&mut self, key: &ExtractionKey) -> Option<FileExtraction>;
@@ -60,16 +68,22 @@ impl DirectoryCache {
     fn read(&mut self, key: &ExtractionKey) -> anyhow::Result<FileExtraction> {
         let name = key.filename()?;
         let bytes = fs::read(self.path.join(&name))?;
-        let extraction = codec::read(&bytes, key)?;
+        let extraction = codec::decode(&bytes, key)?;
         self.used.insert(name.into());
         Ok(extraction)
     }
 
     fn write(&mut self, key: &ExtractionKey, extraction: &FileExtraction) -> anyhow::Result<()> {
         let name = key.filename()?;
+        let bytes = codec::encode(key, extraction)?;
+        anyhow::ensure!(
+            bytes.len() <= MAX_ENTRY_BYTES,
+            "a {} byte extraction exceeds the {MAX_ENTRY_BYTES} byte entry cap",
+            bytes.len()
+        );
         fs::create_dir_all(&self.path)?;
         let mut temp = tempfile::NamedTempFile::new_in(&self.path)?;
-        codec::write(&mut temp, key, extraction)?;
+        temp.write_all(&bytes)?;
         temp.persist(self.path.join(&name))?;
         self.used.insert(name.into());
         Ok(())

@@ -3,22 +3,23 @@ use std::{env, fs, path::PathBuf};
 use toml::Value;
 
 const GRAMMARS: &[(&str, &str)] = &[
-    ("YG_TREE_SITTER_VERSION", "tree-sitter"),
-    ("YG_GO_GRAMMAR_VERSION", "tree-sitter-go"),
-    ("YG_JAVA_GRAMMAR_VERSION", "tree-sitter-java"),
-    ("YG_JAVASCRIPT_GRAMMAR_VERSION", "tree-sitter-javascript"),
-    ("YG_PYTHON_GRAMMAR_VERSION", "tree-sitter-python"),
-    ("YG_RUST_GRAMMAR_VERSION", "tree-sitter-rust"),
-    ("YG_TYPESCRIPT_GRAMMAR_VERSION", "tree-sitter-typescript"),
+    ("YG_TREE_SITTER_IDENTITY", "tree-sitter"),
+    ("YG_GO_GRAMMAR_IDENTITY", "tree-sitter-go"),
+    ("YG_JAVA_GRAMMAR_IDENTITY", "tree-sitter-java"),
+    ("YG_JAVASCRIPT_GRAMMAR_IDENTITY", "tree-sitter-javascript"),
+    ("YG_PYTHON_GRAMMAR_IDENTITY", "tree-sitter-python"),
+    ("YG_RUST_GRAMMAR_IDENTITY", "tree-sitter-rust"),
+    ("YG_TYPESCRIPT_GRAMMAR_IDENTITY", "tree-sitter-typescript"),
 ];
 
-fn resolved_version<'a>(packages: &'a [Value], name: &str) -> &'a str {
+/// The lock entry yg-index's dependency on `name` resolves to.
+fn locked_package<'a>(packages: &'a [Value], name: &str) -> &'a Value {
     let index = packages
         .iter()
         .find(|package| package["name"].as_str() == Some("yg-index"))
         .expect("yg-index is in Cargo.lock");
-    // Cargo disambiguates dependencies by version (and possibly source)
-    // when multiple versions of one package exist in the lockfile.
+    // Cargo disambiguates a dependency by version (and then source) only
+    // when several packages of that name exist in the lockfile.
     let dependency = index["dependencies"]
         .as_array()
         .expect("yg-index dependencies")
@@ -26,19 +27,42 @@ fn resolved_version<'a>(packages: &'a [Value], name: &str) -> &'a str {
         .filter_map(Value::as_str)
         .find(|dep| dep.split_whitespace().next() == Some(name))
         .unwrap_or_else(|| panic!("yg-index depends on {name}"));
-    if let Some(version) = dependency.split_whitespace().nth(1) {
-        return version;
-    }
-    let mut versions = packages
-        .iter()
-        .filter(|package| package["name"].as_str() == Some(name))
-        .map(|package| package["version"].as_str().expect("locked version"));
-    let version = versions.next().unwrap_or_else(|| panic!("missing {name}"));
+    let mut qualifiers = dependency.split_whitespace().skip(1);
+    let version = qualifiers.next();
+    let source = qualifiers
+        .next()
+        .map(|source| source.trim_matches(['(', ')']));
+    let mut candidates = packages.iter().filter(|package| {
+        package["name"].as_str() == Some(name)
+            && version.is_none_or(|version| package["version"].as_str() == Some(version))
+            && source.is_none_or(|source| locked_str(package, "source") == Some(source))
+    });
+    let package = candidates
+        .next()
+        .unwrap_or_else(|| panic!("missing {name}"));
     assert!(
-        versions.next().is_none(),
+        candidates.next().is_none(),
         "ambiguous lockfile entry: {name}"
     );
-    version
+    package
+}
+
+fn locked_str<'a>(package: &'a Value, field: &str) -> Option<&'a str> {
+    package.get(field).and_then(Value::as_str)
+}
+
+/// What exactly was compiled in: the version alone does not say, because a
+/// `[patch]` or git override can substitute different code under the same
+/// version. A registry package is pinned by its checksum; a git one by its
+/// source, which carries the resolved commit. A path override has neither
+/// and can only be told apart from the registry package, not from itself
+/// after an edit.
+fn identity(package: &Value) -> String {
+    let version = package["version"].as_str().expect("locked version");
+    let pinned_by = locked_str(package, "checksum")
+        .or_else(|| locked_str(package, "source"))
+        .unwrap_or("unpinned");
+    format!("{version} {pinned_by}")
 }
 
 fn main() {
@@ -53,7 +77,7 @@ fn main() {
     for (variable, name) in GRAMMARS {
         println!(
             "cargo:rustc-env={variable}={}",
-            resolved_version(packages, name)
+            identity(locked_package(packages, name))
         );
     }
 }

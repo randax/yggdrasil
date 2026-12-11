@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 
-use crate::extraction_cache::{ContentId, ExtractionCache, ExtractionKey, LanguagePackId};
+use crate::extraction_cache::{ExtractionCache, ExtractionKey, ExtractorIdentity, LanguagePackId};
 use crate::metrics::{ExtractionCounts, ExtractionSource};
 
 use super::{FileExtraction, ecmascript, go, java, python, rust};
@@ -28,6 +28,7 @@ pub(super) struct LanguagePack {
 pub(super) struct LoadedLanguagePack {
     pack: &'static LanguagePack,
     parser: tree_sitter::Parser,
+    identity: ExtractorIdentity,
 }
 
 impl LanguagePack {
@@ -36,7 +37,11 @@ impl LanguagePack {
         parser
             .set_language(&(self.grammar)())
             .with_context(|| format!("loading the {} grammar", self.grammar_name))?;
-        Ok(LoadedLanguagePack { parser, pack: self })
+        Ok(LoadedLanguagePack {
+            parser,
+            pack: self,
+            identity: ExtractorIdentity::of(self.id, self.extractor_version),
+        })
     }
 }
 
@@ -48,13 +53,7 @@ impl LoadedLanguagePack {
         cache: &mut dyn ExtractionCache,
         counts: &mut ExtractionCounts,
     ) -> Option<FileExtraction> {
-        let key = ExtractionKey::new(
-            ContentId::from_bytes(source),
-            self.pack.id,
-            self.pack.extractor_version,
-            self.pack.id.grammar_version(),
-            yg_shard::SCHEMA_VERSION,
-        );
+        let key = ExtractionKey::for_source(&self.identity, source);
         if let Some(extraction) = cache.get(&key) {
             counts.observe(ExtractionSource::Cached);
             return Some(extraction);
@@ -92,7 +91,7 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         #[cfg(test)]
         version_corpus: include_bytes!("corpus/go.txt"),
         #[cfg(test)]
-        expected_extraction_digest: "9b912a5ea55e9fd0ff72bdf7b2bb3629aeaa24ac38e519264f25c743a8003d4b",
+        expected_extraction_digest: "422cb484c6c7a988a4f72fbd880391628262279653aaaab44269392ee0d0faf6",
     },
     LanguagePack {
         extensions: &[".ts", ".mts", ".cts"],
@@ -104,7 +103,7 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         #[cfg(test)]
         version_corpus: include_bytes!("corpus/typescript.txt"),
         #[cfg(test)]
-        expected_extraction_digest: "3ec7948434462d2b3b13be249696e21be254a99e1bca0bf057f3f06e38a97aab",
+        expected_extraction_digest: "c303b6c418b664881b8ce74b35d22a8c71c371afeac92275df2dc94051577aa1",
     },
     LanguagePack {
         extensions: &[".tsx", ".jsx"],
@@ -116,7 +115,7 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         #[cfg(test)]
         version_corpus: include_bytes!("corpus/tsx.txt"),
         #[cfg(test)]
-        expected_extraction_digest: "9245e5016b897cfa80240f88d6cd1c10a360b24f78b0de720bc05c50ee13b347",
+        expected_extraction_digest: "2e0a217923bf71edbaef981f0d07207bf7ff05a6c737934ebb3be8a46f77c78b",
     },
     LanguagePack {
         extensions: &[".js", ".mjs", ".cjs"],
@@ -128,7 +127,7 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         #[cfg(test)]
         version_corpus: include_bytes!("corpus/javascript.txt"),
         #[cfg(test)]
-        expected_extraction_digest: "5f44edea4acae356419a4a01dd48a6cd211ba04b8946e15a35bc1b1a53750452",
+        expected_extraction_digest: "1c57d28a9d674a62e323d21fc682618b07db5162cd3e2e0025654c7e6d18d241",
     },
     LanguagePack {
         extensions: &[".py"],
@@ -140,7 +139,7 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         #[cfg(test)]
         version_corpus: include_bytes!("corpus/python.txt"),
         #[cfg(test)]
-        expected_extraction_digest: "cedeff0b751242ac7bf99b9378773bd3896a771bf351bba9305fc1493a400bf0",
+        expected_extraction_digest: "82143779bd9876f27aaacbd4cae6ba26dbdd91fa1b59208ff8d2173bcd3f8bb2",
     },
     LanguagePack {
         extensions: &[".rs"],
@@ -152,7 +151,7 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         #[cfg(test)]
         version_corpus: include_bytes!("corpus/rust.txt"),
         #[cfg(test)]
-        expected_extraction_digest: "ddedbdb908e44fdbd3f462e2830a7b6ca4fbaa5d8629234eb887b5620933b850",
+        expected_extraction_digest: "5997a0946da900af74c10b1d2038583e031015c3ca42c7feb7a476252a128a16",
     },
     LanguagePack {
         extensions: &[".java"],
@@ -164,6 +163,6 @@ pub(super) const LANGUAGE_PACKS: &[LanguagePack] = &[
         #[cfg(test)]
         version_corpus: include_bytes!("corpus/java.txt"),
         #[cfg(test)]
-        expected_extraction_digest: "17a63824b208326c7e06f9a0c9d417ec5ef2ee55a5e46ada9e3a3af1d48a51cb",
+        expected_extraction_digest: "6aea34a8e420b088ea2b09b0a0672df2a05de95deecf535bf6b863cb5189f6b4",
     },
 ];

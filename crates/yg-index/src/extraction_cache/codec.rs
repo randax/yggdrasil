@@ -1,5 +1,3 @@
-use std::io::Write;
-
 use anyhow::ensure;
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
@@ -23,11 +21,7 @@ struct Entry<'a> {
     payload: &'a RawValue,
 }
 
-pub(super) fn write(
-    output: impl Write,
-    key: &ExtractionKey,
-    extraction: &FileExtraction,
-) -> anyhow::Result<()> {
+pub(super) fn encode(key: &ExtractionKey, extraction: &FileExtraction) -> anyhow::Result<Vec<u8>> {
     let payload = to_raw_value(extraction)?;
     let entry = Entry {
         format: FORMAT_VERSION,
@@ -35,11 +29,10 @@ pub(super) fn write(
         digest: Sha256::digest(payload.get().as_bytes()).into(),
         payload: &payload,
     };
-    serde_json::to_writer(output, &entry)?;
-    Ok(())
+    Ok(serde_json::to_vec(&entry)?)
 }
 
-pub(super) fn read(bytes: &[u8], key: &ExtractionKey) -> anyhow::Result<FileExtraction> {
+pub(super) fn decode(bytes: &[u8], key: &ExtractionKey) -> anyhow::Result<FileExtraction> {
     let entry: Entry<'_> = serde_json::from_slice(bytes)?;
     ensure!(
         entry.format == FORMAT_VERSION,

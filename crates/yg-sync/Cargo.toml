@@ -8,6 +8,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+yg-oid = { version = "0.1.0", path = "../yg-oid" }
 anyhow = "1.0.102"
 base64 = "0.22.1"
 prometheus-client.workspace = true

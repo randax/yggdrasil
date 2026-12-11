@@ -1,5 +1,5 @@
 use super::extraction::{
-    LocalSymbolRef, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
+    LocalSymbol, SimpleCall, SimpleExtractionCtx, SimpleImport, SimpleLanguageTag, site,
 };
 
 use super::{
@@ -45,8 +45,8 @@ fn collect_ecmascript_top_level_declaration(
                 return;
             };
             let id = ctx.symbols.declare(name);
-            ctx.facts.declarations.push((name.to_string(), id.clone()));
-            collect_ecmascript_calls(declaration, source, &id, &mut ctx.facts.calls);
+            ctx.facts.declarations.push((name.to_string(), id));
+            collect_ecmascript_calls(declaration, source, id, &mut ctx.facts.calls);
         }
         "interface_declaration" => {
             let Some(name) = field_text(declaration, "name", source) else {
@@ -61,8 +61,8 @@ fn collect_ecmascript_top_level_declaration(
                 return;
             };
             let id = ctx.symbols.declare(name);
-            ctx.facts.declarations.push((name.to_string(), id.clone()));
-            collect_ecmascript_calls(declaration, source, &id, &mut ctx.facts.calls);
+            ctx.facts.declarations.push((name.to_string(), id));
+            collect_ecmascript_calls(declaration, source, id, &mut ctx.facts.calls);
             collect_ecmascript_class_methods(declaration, name, ctx);
         }
         "lexical_declaration" | "variable_declaration" => {
@@ -84,8 +84,8 @@ fn collect_ecmascript_top_level_declaration(
                     continue;
                 };
                 let id = ctx.symbols.declare(name);
-                ctx.facts.declarations.push((name.to_string(), id.clone()));
-                collect_ecmascript_calls(declarator, source, &id, &mut ctx.facts.calls);
+                ctx.facts.declarations.push((name.to_string(), id));
+                collect_ecmascript_calls(declarator, source, id, &mut ctx.facts.calls);
             }
         }
         _ => {}
@@ -113,8 +113,8 @@ fn collect_ecmascript_class_methods(
         }
         let qualified = format!("{class_name}.{name}");
         let id = ctx.symbols.declare(&qualified);
-        ctx.facts.declarations.push((name.to_string(), id.clone()));
-        collect_ecmascript_calls(item, ctx.source, &id, &mut ctx.facts.calls);
+        ctx.facts.declarations.push((name.to_string(), id));
+        collect_ecmascript_calls(item, ctx.source, id, &mut ctx.facts.calls);
     }
 }
 
@@ -168,7 +168,7 @@ fn extract_ecmascript_imports(root: tree_sitter::Node<'_>, source: &[u8]) -> Vec
 fn collect_ecmascript_calls(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &LocalSymbolRef,
+    caller_id: LocalSymbol,
     calls: &mut Vec<SimpleCall>,
 ) {
     for call in descendants_of_kind_before(
@@ -183,7 +183,7 @@ fn collect_ecmascript_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.clone(),
+            caller_id,
             callee: callee.to_string(),
             location: site(call),
         });
@@ -200,7 +200,7 @@ fn collect_ecmascript_calls(
             continue;
         };
         calls.push(SimpleCall {
-            caller_id: caller_id.clone(),
+            caller_id,
             callee: callee.to_string(),
             location: site(call),
         });

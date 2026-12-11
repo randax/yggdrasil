@@ -1820,6 +1820,12 @@ async fn workers(
         metrics.control(),
     )
     .await?;
+    // Fail at boot, not on every job: a git too old to keep local reads
+    // local fails every mirror read identically.
+    let git = yg_sync::require_supported_git()
+        .await
+        .context("unusable git at worker boot")?;
+    tracing::debug!(%git, "git meets the worker's minimum version");
     let store = deploy.object_store.connect()?;
     // Fail at boot, not on every index job: connect() never touches the
     // network, so this probe is the first thing that would notice a

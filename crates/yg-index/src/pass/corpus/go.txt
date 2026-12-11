@@ -1,9 +1,75 @@
 package gadgets
-import "example.com/widgets"
-import . "example.com/other"
-type Renderer interface { Render() }
-type Widget struct { Renderer }
-func (w Widget) Render() { widgets.Format(); helper() }
+
+import (
+	"example.com/widgets"
+	util "example.com/util"
+	_ "example.com/sideeffect"
+	. "example.com/other"
+)
+
+import "fmt"
+
+type (
+	Renderer interface {
+		Render()
+	}
+	Drawer interface {
+		Renderer
+		fmt.Stringer
+		Draw(scale int) error
+	}
+	Number interface {
+		~int | ~int64 | float64
+	}
+	Widget struct {
+		Renderer
+		util.Base
+		*widgets.Frame
+		name string
+	}
+	Alias = Widget
+	Scale int
+)
+
+const (
+	Limit, Burst = 12, 24
+	Mode         = "fast"
+)
+
+const Single = 1
+
+var registry = map[string]Widget{}
+
+func (w Widget) Render() {
+	widgets.Format()
+	util.Trace("render")
+	helper()
+	w.Draw(1)
+	w.Renderer.Render()
+}
+
+func (w *Widget) Draw(scale int) error {
+	fmt.Println(scale)
+	return w.store().Save()
+}
+
+func (*Widget) store() *Widget { return nil }
+
+func (Scale) String() string { return Exported() }
+
+func (g *Generic[T]) Push(item T) { g.grow(); helper() }
+
+func () Broken() { helper() }
+
+func Sum[T Number](items ...T) (total T) {
+	for _, item := range items {
+		total += item
+	}
+	return total
+}
+
 func helper() {}
-func helper() {}
-const Limit = 12
+
+func init() { helper() }
+
+func init() { widgets.Register(func() { helper() }) }

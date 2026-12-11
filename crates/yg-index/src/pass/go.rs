@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use super::extraction::{
     GoCall, GoEmbed, GoFacts, GoImport, GoMethod, GoReference, GoType, InterfaceShape, LocalFacts,
-    LocalSymbolRef, Symbols, site,
+    LocalSymbol, Symbols, site,
 };
 
 use super::{FileExtraction, descendants_of_kind, field_text, first_of_kind};
@@ -33,8 +33,8 @@ pub(super) fn extract_go(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtr
                     continue;
                 };
                 let id = symbols.declare(name);
-                facts.functions.push((name.to_string(), id.clone()));
-                collect_call_sites(declaration, source, &id, &facts.imports, &mut facts.calls);
+                facts.functions.push((name.to_string(), id));
+                collect_call_sites(declaration, source, id, &facts.imports, &mut facts.calls);
             }
             // Methods are receiver-qualified (Widget.Render): two types'
             // same-named methods are different Symbols.
@@ -51,9 +51,9 @@ pub(super) fn extract_go(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtr
                 facts.methods.push(GoMethod {
                     receiver: receiver.map(str::to_string),
                     name: name.to_string(),
-                    id: id.clone(),
+                    id,
                 });
-                collect_call_sites(declaration, source, &id, &facts.imports, &mut facts.calls);
+                collect_call_sites(declaration, source, id, &facts.imports, &mut facts.calls);
             }
             // One declaration can hold many specs: type ( A …; B … ),
             // const ( X = 1; Y = 2 ) — and one const spec many names.
@@ -71,7 +71,7 @@ pub(super) fn extract_go(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtr
                     for name in names {
                         let id = symbols.declare(&name);
                         if matches!(spec.kind(), "type_spec" | "type_alias") {
-                            collect_type_facts(spec, source, &name, &id, &mut facts);
+                            collect_type_facts(spec, source, &name, id, &mut facts);
                         }
                     }
                 }
@@ -87,7 +87,7 @@ pub(super) fn extract_go(root: tree_sitter::Node<'_>, source: &[u8]) -> FileExtr
 fn collect_call_sites(
     declaration: tree_sitter::Node<'_>,
     source: &[u8],
-    caller_id: &LocalSymbolRef,
+    caller_id: LocalSymbol,
     imports: &[GoImport],
     calls: &mut Vec<GoCall>,
 ) {
@@ -123,7 +123,7 @@ fn collect_call_sites(
             _ => continue,
         };
         calls.push(GoCall {
-            caller_id: caller_id.clone(),
+            caller_id,
             callee,
             location: site(call),
         });
@@ -136,7 +136,7 @@ fn collect_type_facts(
     spec: tree_sitter::Node<'_>,
     source: &[u8],
     name: &str,
-    id: &LocalSymbolRef,
+    id: LocalSymbol,
     facts: &mut GoFacts,
 ) {
     let type_node = spec.child_by_field_name("type");
@@ -146,7 +146,7 @@ fn collect_type_facts(
     let subject_is_interface = interface.is_some();
     facts.types.push(GoType {
         name: name.to_string(),
-        id: id.clone(),
+        id,
         interface,
     });
     let embedded: Vec<tree_sitter::Node> = match type_node.map(|node| (node.kind(), node)) {
@@ -204,7 +204,7 @@ fn collect_type_facts(
             None => GoReference::Unqualified(type_name.to_string()),
         };
         facts.embeds.push(GoEmbed {
-            subject_id: id.clone(),
+            subject_id: id,
             subject_is_interface,
             reference,
             location: site(embed),

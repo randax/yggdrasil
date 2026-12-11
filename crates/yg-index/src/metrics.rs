@@ -10,17 +10,15 @@ use prometheus_client::registry::Registry;
 pub enum WalkMode {
     Full,
     Incremental,
-    Reused,
 }
 
 impl WalkMode {
-    const ALL: [Self; 3] = [Self::Full, Self::Incremental, Self::Reused];
+    const ALL: [Self; 2] = [Self::Full, Self::Incremental];
 
     const fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",
             Self::Incremental => "incremental",
-            Self::Reused => "reused",
         }
     }
 }
@@ -117,7 +115,7 @@ impl Metrics {
         );
         registry.register(
             "yggdrasil_index_file_extractions",
-            "File syntactic extractions by source.",
+            "File syntactic extractions by source, counted when a pass completes.",
             metrics.file_extractions.clone(),
         );
         metrics
@@ -145,6 +143,10 @@ impl Metrics {
         self.commits_walked.inc_by(commits_walked as u64);
     }
 
+    /// Count one completed pass's files. `yggdrasil_index_file_extractions_total`
+    /// therefore covers files of completed passes only: a pass that fails
+    /// or is cancelled part-way contributes nothing, however many files it
+    /// had already parsed or read from the cache.
     pub(crate) fn record_extractions(&self, counts: ExtractionCounts) {
         for source in ExtractionSource::ALL {
             self.file_extractions
@@ -171,7 +173,7 @@ mod tests {
         let mut registry = Registry::default();
         let _metrics = Metrics::registered(&mut registry);
         let body = scrape(&registry);
-        for mode in ["full", "incremental", "reused"] {
+        for mode in ["full", "incremental"] {
             assert!(body.contains(&format!(
                 "yggdrasil_index_history_walks_total{{mode=\"{mode}\"}} 0"
             )));
@@ -187,12 +189,11 @@ mod tests {
         metrics.record_history_walk(WalkMode::Full, 5);
         cloned.record_history_walk(WalkMode::Incremental, 2);
         metrics.record_history_walk(WalkMode::Incremental, 1);
-        cloned.record_history_walk(WalkMode::Reused, 0);
 
         let body = scrape(&registry);
         assert!(body.contains("yggdrasil_index_history_walks_total{mode=\"full\"} 1"));
         assert!(body.contains("yggdrasil_index_history_walks_total{mode=\"incremental\"} 2"));
-        assert!(body.contains("yggdrasil_index_history_walks_total{mode=\"reused\"} 1"));
+        assert!(!body.contains("mode=\"reused\""));
         assert!(body.contains("yggdrasil_index_history_commits_walked_total 8"));
     }
 

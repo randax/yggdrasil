@@ -7,7 +7,6 @@
 
 mod artifact;
 mod cache;
-mod commit;
 mod digest;
 mod fts;
 mod graph;
@@ -22,9 +21,8 @@ mod write;
 
 pub use artifact::PinnedArtifact;
 pub use cache::{CacheCapacity, CacheLease, LeasedPath};
-pub use commit::{CommitSha, InvalidCommitSha};
 pub use history_facts::{CommitFact, HistoryFacts};
-pub use history_storage::read_history_facts;
+pub use history_storage::{HistoryFactsId, read_history_facts};
 pub use metrics::Metrics;
 
 pub use fts::{

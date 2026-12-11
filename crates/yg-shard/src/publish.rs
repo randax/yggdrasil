@@ -7,16 +7,16 @@ use anyhow::Context;
 use object_store::aws::AmazonS3Builder;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
-use crate::CommitSha;
 use crate::digest::{digest_off_thread, sha256_hex};
 use crate::fts::{FTS_SEGMENT_FILE, SearchDoc};
 use crate::graph::{Graph, SYNTACTIC_PASS};
-use crate::history_storage::write_history_facts;
+use crate::history_storage::{HistoryFactsId, write_history_facts};
 use crate::manifest::{
     Counts, GRAPH_SEGMENT_FILE, Manifest, SCHEMA_VERSION, Segment, fts_segment_key,
     graph_segment_key, manifest_key, syntactic_revision,
 };
 use crate::write::{PreparedShard, prepare_shard, read_graph_counts};
+use yg_oid::ObjectId;
 
 /// A Shard that made it to object storage, ready to be recorded in the
 /// control plane. Commit and pass aren't carried: both entry points
@@ -314,8 +314,12 @@ pub async fn publish_shard(
     };
 
     if let Some(facts) = history_facts {
-        let head = CommitSha::try_from(commit)?;
-        write_history_facts(store, repo_id, &revision, &head, facts).await?;
+        let id = HistoryFactsId {
+            repo_id,
+            revision: revision.clone(),
+            head: ObjectId::try_from(commit)?,
+        };
+        write_history_facts(store, id, facts).await?;
     }
 
     let manifest = Manifest {

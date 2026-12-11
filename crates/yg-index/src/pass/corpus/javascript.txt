@@ -1,5 +1,20 @@
 import { format } from "@acme/format";
-function target() {}
+import defaultExport, * as everything from "./everything.js";
+const legacy = require("legacy");
+export function target() {}
 function outer() { function inner() { target(); new target(); } }
+export function* sequence() { yield target(); }
 const topLevel = () => target();
-class Widget { render() { return format("widget"); } }
+export const exportedArrow = async (value) => { format(value); return everything.helper(value); };
+var hoisted = function () { outer(); };
+let first = target(), second = legacy.load();
+export default class Widget extends Base {
+  static create() { return new Widget(); }
+  constructor() { super(); this.render(); }
+  render() { return format("widget"); }
+  get size() { return topLevel(); }
+  async "quoted-name"() { await target(); }
+  #secret() { outer(); }
+}
+class Plain { method() { const local = () => target(); return local(); } }
+export { target as renamed, outer };

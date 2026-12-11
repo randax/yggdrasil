@@ -113,7 +113,6 @@ mod tests {
         encode(&mut text, &metrics.registry).unwrap();
         assert!(text.contains("yggdrasil_index_history_walks_total{mode=\"full\"} 0"));
         assert!(text.contains("yggdrasil_index_history_walks_total{mode=\"incremental\"} 0"));
-        assert!(text.contains("yggdrasil_index_history_walks_total{mode=\"reused\"} 0"));
         assert!(text.contains("yggdrasil_index_history_commits_walked_total 0"));
         assert!(text.contains("yggdrasil_index_file_extractions_total{source=\"parsed\"} 0"));
         assert!(text.contains("yggdrasil_index_file_extractions_total{source=\"cached\"} 0"));

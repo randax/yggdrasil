@@ -1,6 +1,8 @@
 //! Shard records, publication guards, and reclamation.
 
+use anyhow::Context;
 use sqlx::pool::PoolConnection;
+use yg_oid::ObjectId;
 
 use crate::ControlPlane;
 use crate::jobs::{JobKind, enqueue_job_unless_in_flight};
@@ -102,10 +104,10 @@ pub struct ShardRecord<'a> {
 }
 
 /// Current revision and commit from a single pointer lookup.
-#[derive(Debug, sqlx::FromRow)]
+#[derive(Debug)]
 pub struct CurrentShard {
     pub revision: String,
-    pub commit_sha: String,
+    pub commit: ObjectId,
 }
 
 /// A superseded Shard the GC sweep may reclaim: no repo points at it and
@@ -123,14 +125,20 @@ pub struct SupersededShard {
 impl ControlPlane {
     /// The revision currently served for this repo, not its desired sync head.
     pub async fn current_shard(&self, repo_id: i64) -> anyhow::Result<Option<CurrentShard>> {
-        Ok(sqlx::query_as(
+        let row: Option<(String, String)> = sqlx::query_as(
             "SELECT s.revision, s.commit_sha FROM repos r
              JOIN shards s ON s.id = r.current_shard_id AND s.repo_id = r.id
              WHERE r.id = $1 AND s.state = 'published'",
         )
         .bind(repo_id)
         .fetch_optional(&self.pool)
-        .await?)
+        .await?;
+        row.map(|(revision, commit)| {
+            let commit = ObjectId::try_from(commit)
+                .context("the current Shard's recorded commit is not a git object id")?;
+            Ok(CurrentShard { revision, commit })
+        })
+        .transpose()
     }
 
     /// Serialize the object publication critical section and reclamation for

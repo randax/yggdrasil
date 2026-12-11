@@ -1,127 +1,161 @@
 //! Materialize the blobs of one commit in a worker's local mirror.
 //!
 //! All object discovery is local: only the explicit, batched request for
-//! missing blobs may contact a remote.
+//! missing blobs — and the full refetch behind it — may contact a remote.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use anyhow::Context;
 use yg_control::{JobStage, StageRecorder, StageTimer};
+use yg_oid::{InvalidObjectId, ObjectId};
 
 use crate::forge::GitAuth;
-use crate::git::run_git_with_input;
+use crate::git::{GitOperation, GitRun, MirrorSource, refetch_unfiltered};
 
 /// Distinguish a failure to inspect the local mirror from a failure of the
 /// explicit network request; the caller must not condemn a mirror merely
 /// because its remote is temporarily unreachable.
 #[derive(Debug, thiserror::Error)]
 pub enum BlobHydrationError {
-    #[error("inspecting the mirror's tree: {0:#}")]
-    Inspect(#[source] anyhow::Error),
+    #[error("inspecting the mirror's tree: {0}")]
+    Inspect(#[from] TreeInspectionError),
     #[error("fetching the tree's missing blobs: {0:#}")]
     Fetch(#[source] anyhow::Error),
+    #[error(
+        "{missing} blobs of commit {commit} are still missing after refetching every branch — \
+         the commit is no longer fetchable from the remote (rewritten history); re-adding the \
+         repo queues a fresh fetch whose newer commit supersedes this job"
+    )]
+    CommitUnfetchable { commit: ObjectId, missing: usize },
 }
 
-/// Fetch all missing blobs of the requested commit in one network call.
-/// The mirror must be locked by the caller. Older/full mirrors follow the
-/// same path, but normally have no missing blobs and do no network work.
+/// Why the mirror's own account of a tree could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum TreeInspectionError {
+    /// Git could not run, or ran and rejected the read.
+    #[error("{0:#}")]
+    Git(#[source] anyhow::Error),
+    /// Git exited cleanly but printed something other than what it was
+    /// asked for.
+    #[error(transparent)]
+    Output(#[from] ObjectOutputError),
+}
+
+/// Bring every blob of `commit`'s tree into the mirror, which the caller
+/// must hold locked. Blobs already present cost no network call, so full
+/// mirrors normally do none. Missing blobs are requested in one batch;
+/// when the remote refuses that request the mirror is refetched whole
+/// and stays a full mirror from then on.
 pub async fn hydrate_tree_blobs(
     mirror: &Path,
-    commit: &str,
-    auth: Option<&GitAuth>,
+    commit: &ObjectId,
+    source: &MirrorSource<'_>,
     recorder: &dyn StageRecorder,
 ) -> Result<(), BlobHydrationError> {
-    let missing = inspect_missing_blobs(mirror, commit)
-        .await
-        .map_err(BlobHydrationError::Inspect)?;
+    let missing = inspect_missing_blobs(mirror, commit).await?;
     if missing.is_empty() {
         return Ok(());
     }
-    let input = oid_input(&missing);
-    let _stage = StageTimer::new(recorder, JobStage::Fetch);
-    // Git's own lazy fetching uses the same negotiation algorithm, which
-    // avoids expensive commit-graph negotiation when requesting blob ids
-    // directly. Our clones have one promisor remote, origin.
-    run_git_with_input(
-        Some(mirror),
-        &[
-            "-c",
-            "fetch.negotiationAlgorithm=noop",
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--stdin",
-            "origin",
-        ],
-        auth,
-        Some(&input),
-        true,
-    )
-    .await
-    .map_err(BlobHydrationError::Fetch)?;
+    fetch_with_full_fallback(mirror, &missing, source, recorder)
+        .await
+        .map_err(BlobHydrationError::Fetch)?;
+    // The batched request brings exactly what was asked; only the
+    // fallback's branch fetch can leave the tree incomplete, when no
+    // branch reaches the commit any more.
+    let missing = inspect_missing_blobs(mirror, commit).await?.len();
+    if missing > 0 {
+        return Err(BlobHydrationError::CommitUnfetchable {
+            commit: commit.clone(),
+            missing,
+        });
+    }
     Ok(())
 }
 
-async fn inspect_missing_blobs(mirror: &Path, commit: &str) -> anyhow::Result<Vec<ObjectId>> {
-    let commit = ObjectId::try_from(commit).context("invalid tree revision")?;
+/// A server may serve filtered packs yet refuse wants for objects it did
+/// not advertise (protocol v0/v1 without `uploadpack.allowAnySHA1InWant`),
+/// and would refuse identically on every retry. Blobs then only arrive
+/// with a branch, so fetch the branches unfiltered. A remote that is
+/// simply unreachable fails the refetch too, and that error is returned.
+async fn fetch_with_full_fallback(
+    mirror: &Path,
+    missing: &[ObjectId],
+    source: &MirrorSource<'_>,
+    recorder: &dyn StageRecorder,
+) -> anyhow::Result<()> {
+    let _stage = StageTimer::new(recorder, JobStage::Fetch);
+    let Err(error) = fetch_blobs(mirror, missing, source.auth).await else {
+        return Ok(());
+    };
+    tracing::warn!(
+        clone_url = %source.clone_url,
+        error = format!("{error:#}"),
+        "the remote did not serve the requested blobs; refetching the mirror without a blob filter"
+    );
+    refetch_unfiltered(mirror, source).await
+}
+
+/// Request `blobs` by id in one network call.
+async fn fetch_blobs(
+    mirror: &Path,
+    blobs: &[ObjectId],
+    auth: Option<&GitAuth>,
+) -> anyhow::Result<()> {
+    // Git's own lazy fetching uses the same negotiation algorithm, which
+    // avoids expensive commit-graph negotiation when requesting blob ids
+    // directly. Our clones have one promisor remote, origin.
+    let args = [
+        "-c",
+        "fetch.negotiationAlgorithm=noop",
+        "fetch",
+        "--no-tags",
+        "--no-write-fetch-head",
+        "--stdin",
+        "origin",
+    ];
+    GitRun::in_mirror(mirror, GitOperation::Fetch, &args)
+        .auth(auth)
+        .stdin(&oid_input(blobs))
+        .run()
+        .await?;
+    Ok(())
+}
+
+async fn inspect_missing_blobs(
+    mirror: &Path,
+    commit: &ObjectId,
+) -> Result<Vec<ObjectId>, TreeInspectionError> {
     // Print only object types and ids, so filenames (including whitespace
     // and non-UTF-8 names) never enter the parser. Gitlinks are commits, not
     // blobs; walking the tree does not require their objects to exist.
-    let tree = run_git_with_input(
-        Some(mirror),
-        &[
-            "ls-tree",
-            "-r",
-            "--format=%(objecttype) %(objectname)",
-            &commit.0,
-        ],
-        None,
-        None,
-        true,
-    )
-    .await?;
+    let args = [
+        "ls-tree",
+        "-r",
+        "--format=%(objecttype) %(objectname)",
+        commit.as_str(),
+    ];
+    let tree = GitRun::in_mirror(mirror, GitOperation::LsTree, &args)
+        .run()
+        .await
+        .map_err(TreeInspectionError::Git)?;
     let ids = tree_blob_ids(&tree)?;
     if ids.is_empty() {
         return Ok(Vec::new());
     }
-    let input = oid_input(&ids);
-    let checked = run_git_with_input(
-        Some(mirror),
-        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
-        None,
-        Some(&input),
-        true,
-    )
-    .await?;
+    let args = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
+    let checked = GitRun::in_mirror(mirror, GitOperation::CatFile, &args)
+        .stdin(&oid_input(&ids))
+        .run()
+        .await
+        .map_err(TreeInspectionError::Git)?;
     Ok(missing_blob_ids(&ids, &checked)?)
 }
 
-/// Git's full object ids (SHA-1 or SHA-256); only validated ids may be
-/// written to git's stdin as refspecs, or passed as revisions.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone)]
-struct ObjectId(Box<str>);
-
-impl TryFrom<&str> for ObjectId {
-    type Error = ObjectOutputError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        if matches!(value.len(), 40 | 64)
-            && value
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-        {
-            Ok(Self(value.into()))
-        } else {
-            Err(ObjectOutputError::InvalidId)
-        }
-    }
-}
-
+/// Git answered a local query with output this module cannot trust.
 #[derive(Debug, thiserror::Error)]
-enum ObjectOutputError {
+pub enum ObjectOutputError {
     #[error("git returned an invalid object id")]
-    InvalidId,
+    InvalidId(#[from] InvalidObjectId),
     #[error("git returned an unexpected ls-tree entry")]
     TreeEntry,
     #[error("git returned an unexpected cat-file entry")]
@@ -149,7 +183,7 @@ fn tree_blob_ids(tree: &str) -> Result<Vec<ObjectId>, ObjectOutputError> {
 fn oid_input(ids: &[ObjectId]) -> Vec<u8> {
     let mut input = Vec::new();
     for id in ids {
-        input.extend_from_slice(id.0.as_bytes());
+        input.extend_from_slice(id.as_str().as_bytes());
         input.push(b'\n');
     }
     input
@@ -161,7 +195,7 @@ fn missing_blob_ids(ids: &[ObjectId], output: &str) -> Result<Vec<ObjectId>, Obj
     for id in ids {
         let line = lines.next().ok_or(ObjectOutputError::BatchLength)?;
         let kind = line
-            .strip_prefix(id.0.as_ref())
+            .strip_prefix(id.as_str())
             .and_then(|rest| rest.strip_prefix(' '))
             .ok_or(ObjectOutputError::BatchEntry)?;
         match kind {
@@ -224,129 +258,7 @@ mod tests {
     fn empty_tree_has_no_blobs() {
         assert!(tree_blob_ids("").unwrap().is_empty());
     }
-
-    #[derive(Default)]
-    struct ObservedStages(std::sync::Mutex<Vec<JobStage>>);
-
-    impl StageRecorder for ObservedStages {
-        fn observe_stage(&self, stage: JobStage, _: std::time::Duration) {
-            self.0.lock().unwrap().push(stage);
-        }
-    }
-
-    #[tokio::test]
-    async fn hydrate_fetches_one_batch_then_works_offline() {
-        let source = tempfile::tempdir().unwrap();
-        let source_path = source.path().to_str().unwrap();
-        run_git_with_input(
-            None,
-            &["init", "--bare", "--quiet", "-b", "main", source_path],
-            None,
-            None,
-            true,
-        )
-        .await
-        .unwrap();
-        for key in ["uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"] {
-            run_git_with_input(
-                Some(source.path()),
-                &["config", key, "true"],
-                None,
-                None,
-                true,
-            )
-            .await
-            .unwrap();
-        }
-        let mut tree = String::new();
-        for (path, content) in [("a", b"first".as_slice()), ("b", b"second".as_slice())] {
-            let oid = run_git_with_input(
-                Some(source.path()),
-                &["hash-object", "-w", "--stdin"],
-                None,
-                Some(content),
-                true,
-            )
-            .await
-            .unwrap();
-            use std::fmt::Write;
-            writeln!(tree, "100644 blob {}\t{path}", oid.trim()).unwrap();
-        }
-        let tree = run_git_with_input(
-            Some(source.path()),
-            &["mktree"],
-            None,
-            Some(tree.as_bytes()),
-            true,
-        )
-        .await
-        .unwrap();
-        let commit = run_git_with_input(
-            Some(source.path()),
-            &[
-                "-c",
-                "user.name=Test User",
-                "-c",
-                "user.email=test@example.test",
-                "commit-tree",
-                tree.trim(),
-                "-m",
-                "test",
-            ],
-            None,
-            None,
-            true,
-        )
-        .await
-        .unwrap();
-        let commit = commit.trim();
-        run_git_with_input(
-            Some(source.path()),
-            &["update-ref", "refs/heads/main", commit],
-            None,
-            None,
-            true,
-        )
-        .await
-        .unwrap();
-        let cache = tempfile::tempdir().unwrap();
-        let mirror = cache.path().join("mirror.git");
-        run_git_with_input(
-            None,
-            &[
-                "clone",
-                "--bare",
-                "--filter=blob:none",
-                &format!("file://{source_path}"),
-                mirror.to_str().unwrap(),
-            ],
-            None,
-            None,
-            true,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(
-            inspect_missing_blobs(&mirror, commit).await.unwrap().len(),
-            2
-        );
-        let recorder = ObservedStages::default();
-        hydrate_tree_blobs(&mirror, commit, None, &recorder)
-            .await
-            .unwrap();
-        assert!(
-            inspect_missing_blobs(&mirror, commit)
-                .await
-                .unwrap()
-                .is_empty()
-        );
-
-        // Tear down the remote: a cache hit must not make a network call.
-        source.close().unwrap();
-        hydrate_tree_blobs(&mirror, commit, None, &recorder)
-            .await
-            .unwrap();
-        assert_eq!(*recorder.0.lock().unwrap(), [JobStage::Fetch]);
-    }
 }
+
+#[cfg(test)]
+mod hydration_tests;

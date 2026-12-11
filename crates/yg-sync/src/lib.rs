@@ -15,13 +15,14 @@ mod tree_blobs;
 mod worker;
 
 pub use git::{
-    GitExitError, GitFetcher, MirrorGuard, SyncKind, SyncResult, SyncedCommit, forge_token,
-    local_git_command, lock_mirror, mark_mirror_for_rebuild, mirror_needs_rebuild, mirror_path,
-    remote_head_commit,
+    GitFetcher, GitVersion, GitVersionError, IntegrityCheck, MirrorGuard, MirrorSource, SyncKind,
+    SyncResult, forge_token, local_git_command, lock_mirror, mark_mirror_for_rebuild,
+    mark_mirror_if_damaged, mirror_is_damaged, mirror_needs_rebuild, mirror_path,
+    remote_head_commit, require_supported_git,
 };
 pub use leased_run::{ControlQueue, JobQueue, LeasedWork, OutcomeTimer, run_leased_job};
 pub use locator::{LocatorError, RepoLocator, UnclassifiedRepoLocator, join_clone_url};
 pub use metrics::Metrics;
 pub use shutdown::{Shutdown, ShutdownCause, ShutdownRequest, ShutdownTrigger, shutdown_channel};
-pub use tree_blobs::{BlobHydrationError, hydrate_tree_blobs};
+pub use tree_blobs::{BlobHydrationError, TreeInspectionError, hydrate_tree_blobs};
 pub use worker::{DiscoveryConfig, PollConfig, SyncWorker};

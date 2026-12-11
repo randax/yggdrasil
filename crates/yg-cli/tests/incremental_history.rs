@@ -13,7 +13,6 @@ use serde_json::{Value, json};
 struct WalkCounts {
     full: u64,
     incremental: u64,
-    reused: u64,
     commits: u64,
 }
 
@@ -36,7 +35,6 @@ async fn walks(h: &Harness) -> WalkCounts {
     WalkCounts {
         full: sample("yggdrasil_index_history_walks_total{mode=\"full\"}"),
         incremental: sample("yggdrasil_index_history_walks_total{mode=\"incremental\"}"),
-        reused: sample("yggdrasil_index_history_walks_total{mode=\"reused\"}"),
         commits: sample("yggdrasil_index_history_commits_walked_total"),
     }
 }
@@ -111,7 +109,6 @@ async fn compare_with_full(incremental: &Harness) {
         WalkCounts {
             full: 1,
             incremental: 0,
-            reused: 0,
             commits: commit_count
         },
         "a new deployment must walk its entire history once"
@@ -171,7 +168,6 @@ async fn incremental_history_matches_full_after_edits_merges_renames_and_restora
         WalkCounts {
             full: 1,
             incremental: 0,
-            reused: 0,
             commits: 1
         }
     );
@@ -197,7 +193,6 @@ async fn incremental_history_matches_full_after_edits_merges_renames_and_restora
         WalkCounts {
             full: 1,
             incremental: 1,
-            reused: 0,
             commits: 2
         }
     );
@@ -227,7 +222,6 @@ async fn incremental_history_matches_full_after_edits_merges_renames_and_restora
         WalkCounts {
             full: 1,
             incremental: 2,
-            reused: 0,
             commits: 4
         }
     );
@@ -268,7 +262,6 @@ async fn incremental_history_matches_full_after_edits_merges_renames_and_restora
         WalkCounts {
             full: 1,
             incremental: 5,
-            reused: 0,
             commits: 7
         },
         "only the seven newly reachable commits were walked across all six builds"
@@ -298,7 +291,6 @@ async fn a_force_push_walks_the_rewritten_history_in_full() {
         WalkCounts {
             full: 2,
             incremental: 0,
-            reused: 0,
             commits: 2
         }
     );
@@ -325,7 +317,6 @@ async fn a_worker_without_the_previous_mirror_continues_from_stored_facts() {
         WalkCounts {
             full: 1,
             incremental: 1,
-            reused: 0,
             commits: 2
         }
     );
@@ -381,7 +372,6 @@ async fn removing_the_depth_override_rebuilds_complete_history_before_incrementa
         WalkCounts {
             full: 2,
             incremental: 0,
-            reused: 0,
             commits: 4
         }
     );
@@ -399,7 +389,6 @@ async fn removing_the_depth_override_rebuilds_complete_history_before_incrementa
         WalkCounts {
             full: 2,
             incremental: 1,
-            reused: 0,
             commits: 5
         }
     );
@@ -432,7 +421,6 @@ async fn missing_or_corrupt_facts_fall_back_to_full_walks_without_affecting_read
         WalkCounts {
             full: 2,
             incremental: 0,
-            reused: 0,
             commits: 3
         }
     );
@@ -453,7 +441,6 @@ async fn missing_or_corrupt_facts_fall_back_to_full_walks_without_affecting_read
         WalkCounts {
             full: 3,
             incremental: 0,
-            reused: 0,
             commits: 6
         }
     );
@@ -472,7 +459,6 @@ async fn missing_or_corrupt_facts_fall_back_to_full_walks_without_affecting_read
         WalkCounts {
             full: 3,
             incremental: 1,
-            reused: 0,
             commits: 7
         }
     );

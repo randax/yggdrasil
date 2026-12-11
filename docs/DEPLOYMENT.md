@@ -22,7 +22,8 @@ The root `Dockerfile` builds the `yg` release binary with the Rust 1.96.0
 toolchain pinned by `rust-toolchain.toml`. The runtime is
 `debian:trixie-slim`, runs as the numeric non-root user `10001:10001`, and
 contains only the runtime tools the combined role needs: Git, tar, and CA
-certificates (Git 2.45+ is required for disabling lazy blob fetches). The image
+certificates (Git 2.45+ is required for disabling lazy blob fetches; a worker
+refuses to start with an older git). The image
 defaults to `yg serve --role=all`.
 
 Build it locally:

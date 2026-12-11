@@ -9,13 +9,14 @@ use yg_control::{
     ControlPlane, ForgeBudgetTake, ForgeUrl, JobOutcome, PollHeadObservation, PollRecordOutcome,
     PollValidators, StageRecorder,
 };
+use yg_oid::ObjectId;
 
 use crate::forge::{
     ConditionalRequestAccounting, Forge, ForgeBudgetExhausted, ForgeRateLimit, ForgeRegistry,
     ForgeRequestBudget, ListedRepo, OrgDiscovery, RepoPollOutcome, RepoPoller, RepoSlug,
     github::discovery_client,
 };
-use crate::git::{GitFetcher, SyncedCommit, forge_token, lock_mirror, remote_head_commit};
+use crate::git::{GitFetcher, MirrorSource, forge_token, lock_mirror, remote_head_commit};
 use crate::leased_run::{ControlQueue, LeasedWork, run_leased_job};
 use crate::locator::{join_clone_url, normalize_repo_slug};
 use crate::metrics::Metrics;
@@ -811,13 +812,13 @@ async fn list_org_repos_with_budget(
 }
 
 impl LeasedWork<yg_control::LeasedFetch> for SyncWorker {
-    type Output = SyncedCommit;
+    type Output = ObjectId;
 
     async fn run(
         &self,
         job: &yg_control::LeasedFetch,
         recorder: &dyn StageRecorder,
-    ) -> anyhow::Result<SyncedCommit> {
+    ) -> anyhow::Result<ObjectId> {
         let clone_url = join_clone_url(job.base_url.as_str(), &job.slug);
         let forge = self.registry.for_kind(&job.forge_kind);
         let auth = forge_token(job.token_env.as_deref(), &clone_url).map(|t| forge.git_auth(t));
@@ -825,14 +826,13 @@ impl LeasedWork<yg_control::LeasedFetch> for SyncWorker {
         // not a dead worker: record it and let backoff retry.
         let _serialize_same_mirror =
             lock_mirror(self.fetcher.cache_dir(), job.repo_id, FETCH_LEASE).await?;
+        let source = MirrorSource {
+            clone_url: &clone_url,
+            auth: auth.as_ref(),
+            depth: job.fetch_depth,
+        };
         self.fetcher
-            .sync(
-                job.repo_id,
-                &clone_url,
-                auth.as_ref(),
-                job.fetch_depth,
-                recorder,
-            )
+            .sync(job.repo_id, &source, recorder)
             .await
             .map(|result| result.head)
     }
@@ -840,7 +840,7 @@ impl LeasedWork<yg_control::LeasedFetch> for SyncWorker {
     async fn settle(
         &self,
         job: &yg_control::LeasedFetch,
-        commit: SyncedCommit,
+        commit: ObjectId,
         _: &dyn StageRecorder,
     ) -> anyhow::Result<JobOutcome> {
         if self.control.complete_fetch(job, commit.as_str()).await? {

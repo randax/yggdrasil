@@ -1,10 +1,51 @@
 import widgets
+import os.path as paths
 from gadgets import helper
-class Widget:
+from . import sibling
+from ..package import module as renamed
+
+LIMIT = 12
+registry = build_registry()
+first, second = helper(), helper()
+
+
+class Widget(Base):
+    count = make_counter()
+
     def render(self):
         helper()
+        self.resize(paths.join("a", "b"))
+
+    @staticmethod
+    def create():
+        return Widget()
+
+    class Inner:
+        def nested(self):
+            widgets.draw()
+
+
 def target():
     pass
+
+
+@decorator
+@widgets.register("name")
+def decorated(value):
+    return target()
+
+
+async def fetch():
+    await renamed.load()
+
+
 def outer():
     def inner():
         target()
+
+    callback = lambda: helper()
+    return inner
+
+
+def target():
+    return sibling.other()
