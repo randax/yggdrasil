@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use anyhow::Context;
 
+use crate::HistoryFacts;
 use crate::digest::sha256_hex;
 use crate::fts::{SearchDoc, build_fts};
 use crate::graph::Graph;
@@ -18,6 +19,16 @@ pub struct PreparedShard {
     pub(super) fts_bytes: Vec<u8>,
     pub(super) fts_segment: Segment,
     pub(super) counts: Counts,
+    pub(super) history_facts: Option<HistoryFacts>,
+}
+
+impl PreparedShard {
+    /// Attach complete, unfiltered history for reuse by the next index job.
+    /// Shallow/depth-limited walks must leave this absent.
+    pub fn with_history_facts(mut self, facts: Option<HistoryFacts>) -> Self {
+        self.history_facts = facts;
+        self
+    }
 }
 
 /// Build and digest a syntactic Shard's graph and full-text segments without
@@ -52,6 +63,7 @@ pub async fn prepare_shard(
             fts_bytes,
             fts_segment,
             counts,
+            history_facts: None,
         })
     })
     .await

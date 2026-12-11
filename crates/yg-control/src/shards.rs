@@ -101,6 +101,13 @@ pub struct ShardRecord<'a> {
     pub edge_count: i64,
 }
 
+/// Current revision and commit from a single pointer lookup.
+#[derive(Debug, sqlx::FromRow)]
+pub struct CurrentShard {
+    pub revision: String,
+    pub commit_sha: String,
+}
+
 /// A superseded Shard the GC sweep may reclaim: no repo points at it and
 /// its grace window has elapsed. Carries what object storage needs to
 /// delete the Shard's segments — its repo and revision name the
@@ -114,6 +121,18 @@ pub struct SupersededShard {
 }
 
 impl ControlPlane {
+    /// The revision currently served for this repo, not its desired sync head.
+    pub async fn current_shard(&self, repo_id: i64) -> anyhow::Result<Option<CurrentShard>> {
+        Ok(sqlx::query_as(
+            "SELECT s.revision, s.commit_sha FROM repos r
+             JOIN shards s ON s.id = r.current_shard_id AND s.repo_id = r.id
+             WHERE r.id = $1 AND s.state = 'published'",
+        )
+        .bind(repo_id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
     /// Serialize the object publication critical section and reclamation for
     /// one deterministic revision across every worker process. Publishers do
     /// fetch, checkout, and parsing before taking this lock, then hold it while

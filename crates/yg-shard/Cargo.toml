@@ -21,6 +21,7 @@ tantivy = "0.26.1"
 tar = "0.4.46"
 tempfile = "3.27.0"
 tokio = { version = "1.52.3", features = ["rt", "sync", "fs", "io-util"] }
+zstd = "0.13.3"
 
 [dev-dependencies]
 async-trait = "0.1.89"

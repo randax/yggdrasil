@@ -4130,6 +4130,7 @@ dependencies = [
  "tokio",
  "tracing",
  "yg-control",
+ "yg-index",
  "yg-shard",
  "yg-sync",
  "yg-verbs",
@@ -4187,6 +4188,7 @@ dependencies = [
  "anyhow",
  "futures",
  "object_store",
+ "prometheus-client",
  "tempfile",
  "tokio",
  "tracing",
@@ -4220,6 +4222,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "zstd",
 ]
 
 [[package]]

@@ -1833,7 +1833,12 @@ async fn workers(
             &deploy.git_cache,
             metrics.sync_worker(),
         ),
-        yg_index::IndexWorker::new(control.clone(), store, &deploy.git_cache),
+        yg_index::IndexWorker::with_metrics(
+            control.clone(),
+            store,
+            &deploy.git_cache,
+            metrics.index_worker(),
+        ),
         control,
     ))
 }

@@ -34,8 +34,8 @@ pub use repos::{
     RepoVisibility, ValidatedAddRepo, VerbTarget, repo_qualifier,
 };
 pub use shards::{
-    SUPERSEDED_SHARDS_PAST_GRACE_SQL, ShardOperationFence, ShardOperationGuard, ShardRecord,
-    ShardState, SupersededShard, finish_shard_operation,
+    CurrentShard, SUPERSEDED_SHARDS_PAST_GRACE_SQL, ShardOperationFence, ShardOperationGuard,
+    ShardRecord, ShardState, SupersededShard, finish_shard_operation,
 };
 pub use tokens::{
     AuthenticatedMemberToken, IssuedMemberToken, MAX_MEMBER_TOKEN_LIFETIME_SECONDS, MemberName,

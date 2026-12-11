@@ -7,9 +7,11 @@ use anyhow::Context;
 use object_store::aws::AmazonS3Builder;
 use object_store::{ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload};
 
+use crate::CommitSha;
 use crate::digest::{digest_off_thread, sha256_hex};
 use crate::fts::{FTS_SEGMENT_FILE, SearchDoc};
 use crate::graph::{Graph, SYNTACTIC_PASS};
+use crate::history_storage::write_history_facts;
 use crate::manifest::{
     Counts, GRAPH_SEGMENT_FILE, Manifest, SCHEMA_VERSION, Segment, fts_segment_key,
     graph_segment_key, manifest_key, syntactic_revision,
@@ -213,9 +215,9 @@ pub async fn published_shard(
 }
 
 /// Publish prepared segments for `commit` of repo `repo_id`: the graph
-/// segment, the full-text segment, then the manifest. The manifest goes last —
-/// its presence marks a complete Shard, so a write that dies half-way leaves
-/// garbage, never a torn artifact. Published Shards are immutable: every put
+/// segment, the full-text segment, optional history facts, then the manifest.
+/// The manifest goes last — its presence marks a complete Shard, so a write
+/// that dies half-way leaves garbage, never a torn artifact. Published Shards are immutable: every put
 /// is create-only (If-None-Match), so even a stale lease holder racing a fresh
 /// one can never overwrite published objects, and an already-published
 /// revision is returned as-is.
@@ -235,6 +237,7 @@ pub async fn publish_shard(
         fts_bytes,
         fts_segment: local_fts_segment,
         counts: local_counts,
+        history_facts,
     } = prepared;
     let create_only = PutOptions {
         mode: PutMode::Create,
@@ -309,6 +312,11 @@ pub async fn publish_shard(
         }
         Err(e) => return Err(e).context("uploading the full-text segment"),
     };
+
+    if let Some(facts) = history_facts {
+        let head = CommitSha::try_from(commit)?;
+        write_history_facts(store, repo_id, &revision, &head, facts).await?;
+    }
 
     let manifest = Manifest {
         schema_version: SCHEMA_VERSION,

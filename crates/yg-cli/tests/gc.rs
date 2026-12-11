@@ -85,6 +85,11 @@ async fn a_superseded_shard_is_reclaimed_only_after_the_grace_window() {
     let first_revision = yg_shard::syntactic_revision(&first_commit);
     let first_manifest = yg_shard::manifest_key(repo_id, &first_revision);
     let first_graph = yg_shard::graph_segment_key(repo_id, &first_revision);
+    let first_facts = yg_shard::history_facts_key(repo_id, &first_revision);
+    assert!(
+        h.object_present(&first_facts).await,
+        "first Shard's facts are stored"
+    );
     assert!(
         h.object_present(&first_manifest).await,
         "first Shard is stored"
@@ -111,6 +116,10 @@ async fn a_superseded_shard_is_reclaimed_only_after_the_grace_window() {
         h.object_present(&first_manifest).await,
         "the superseded Shard's objects survive inside the grace window"
     );
+    assert!(
+        h.object_present(&first_facts).await,
+        "history facts survive with the superseded Shard"
+    );
     assert_eq!(h.shard_row_count().await, 2, "and its row survives");
 
     // Past the grace window the superseded Shard is reclaimed — objects
@@ -128,6 +137,10 @@ async fn a_superseded_shard_is_reclaimed_only_after_the_grace_window() {
         !h.object_present(&first_graph).await,
         "and its graph segment is deleted"
     );
+    assert!(
+        !h.object_present(&first_facts).await,
+        "and its unserved history facts are deleted"
+    );
     assert_eq!(
         h.shard_row_count().await,
         1,
@@ -136,8 +149,13 @@ async fn a_superseded_shard_is_reclaimed_only_after_the_grace_window() {
 
     // The current Shard is untouched, and the repo still answers queries.
     let second_commit = git(&h.repo_dir, &["rev-parse", "HEAD"]);
-    let second_manifest =
-        yg_shard::manifest_key(repo_id, &yg_shard::syntactic_revision(&second_commit));
+    let second_revision = yg_shard::syntactic_revision(&second_commit);
+    let second_manifest = yg_shard::manifest_key(repo_id, &second_revision);
+    let second_facts = yg_shard::history_facts_key(repo_id, &second_revision);
+    assert!(
+        h.object_present(&second_facts).await,
+        "the current Shard's history facts are untouched"
+    );
     assert!(
         h.object_present(&second_manifest).await,
         "the current Shard's objects are untouched"

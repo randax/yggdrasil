@@ -9,12 +9,14 @@ use yg_control::{ControlPlane, JobStage, StageRecorder, time_stage};
 use yg_sync::forge::GitAuth;
 use yg_sync::{BlobHydrationError, GitExitError};
 
-use crate::commit::CommitSha;
-use crate::history::{extract_history_for_commit, merge_history};
+use crate::Metrics;
+use crate::history::merge_history;
+use crate::history_build::build_history;
 use crate::pass::{PassProgress, PassRecording, timed_syntactic_pass};
 use crate::shard_lifecycle::{
     Publication, PublicationSettlement, publish_revision, settle_publication,
 };
+use yg_shard::CommitSha;
 
 /// How long a worker may hold an index job before a crashed run becomes
 /// claimable again. Budgeted for the worst case the path actually does:
@@ -31,6 +33,7 @@ pub struct IndexWorker {
     control: ControlPlane,
     store: Arc<dyn ObjectStore>,
     git_cache: PathBuf,
+    metrics: Metrics,
 }
 
 impl IndexWorker {
@@ -39,10 +42,20 @@ impl IndexWorker {
         store: Arc<dyn ObjectStore>,
         git_cache: impl Into<PathBuf>,
     ) -> Self {
+        Self::with_metrics(control, store, git_cache, Metrics::unregistered())
+    }
+
+    pub fn with_metrics(
+        control: ControlPlane,
+        store: Arc<dyn ObjectStore>,
+        git_cache: impl Into<PathBuf>,
+        metrics: Metrics,
+    ) -> Self {
         Self {
             control,
             store,
             git_cache: git_cache.into(),
+            metrics,
         }
     }
 
@@ -198,7 +211,14 @@ impl IndexWorker {
                 time_stage(
                     recorder,
                     JobStage::History,
-                    extract_history_for_commit(&mirror, commit),
+                    build_history(
+                        &self.control,
+                        self.store.as_ref(),
+                        &self.metrics,
+                        job,
+                        &mirror,
+                        commit,
+                    ),
                 )
                 .await,
             )
@@ -218,13 +238,14 @@ impl IndexWorker {
         };
         // Fold history in once the syntactic File nodes exist — they are
         // the ground truth for which TOUCHES edges may keep their target.
-        merge_history(&mut graph, history);
+        merge_history(&mut graph, history.graph);
         time_stage(
             recorder,
             JobStage::SegmentBuild,
             yg_shard::prepare_shard(graph, search_docs),
         )
         .await
+        .map(|prepared| prepared.with_history_facts(history.reusable_facts))
     }
 
     /// The local mirror, guaranteed to contain the job's commit. The
@@ -240,10 +261,16 @@ impl IndexWorker {
         recorder: &dyn StageRecorder,
     ) -> anyhow::Result<PathBuf> {
         let mirror = yg_sync::mirror_path(&self.git_cache, job.repo_id);
-        if !yg_sync::mirror_needs_rebuild(&mirror) && commit_available(&mirror, commit).await {
+        // A different worker may still hold a shallow mirror from an
+        // earlier depth override even though this job wants full history.
+        let needs_deepening = job.fetch_depth.is_none() && mirror.join("shallow").exists();
+        if !yg_sync::mirror_needs_rebuild(&mirror)
+            && !needs_deepening
+            && commit_available(&mirror, commit).await
+        {
             return Ok(mirror);
         }
-        tracing::info!(slug = %job.slug, "local mirror lacks the commit or needs rebuilding; fetching");
+        tracing::info!(slug = %job.slug, "local mirror lacks the commit, needs deepening or rebuilding; fetching");
         yg_sync::GitFetcher::new(&self.git_cache)
             .sync(job.repo_id, clone_url, auth, job.fetch_depth, recorder)
             .await

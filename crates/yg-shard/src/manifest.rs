@@ -100,3 +100,9 @@ pub fn graph_segment_key(repo_id: i64, revision: &str) -> String {
 pub fn fts_segment_key(repo_id: i64, revision: &str) -> String {
     format!("shards/{repo_id}/{revision}/{FTS_SEGMENT_FILE}")
 }
+
+/// Object key of a revision's private history facts. Unlike the segments,
+/// this object is not a manifest entry and is never opened by Shard readers.
+pub fn history_facts_key(repo_id: i64, revision: &str) -> String {
+    format!("shards/{repo_id}/{revision}/history.json.zst")
+}

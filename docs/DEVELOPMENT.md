@@ -184,13 +184,29 @@ operations. Workers retain bare mirrors and fetch incrementally; new mirrors
 request blobless partial clones (servers without filter support send a full
 clone). Index jobs use clone/fetch to repair missing, stale or damaged mirrors,
 and record the single batch fetching missing current-tree blobs under fetch.
-History and archive disable lazy fetching, so neither performs network I/O.
+History and archive git commands disable lazy fetching, so they do not make
+network requests for git objects.
 `upload` measures Shard publication to object storage; `publish` measures
 control-plane settlement. `other` accounts for everything not explicitly timed,
 including mirror-lock waits. Summing stage `_sum` values for a kind gives its
 job-duration `_sum` (for completed attempts, apart from scrape interleaving).
 Stage counts only advance for stages actually attempted (or `other` for each
 reported job), so a skipped stage remains at zero until it runs.
+
+The index worker exposes two history counters:
+
+- `yggdrasil_index_history_walks_total{mode="full"|"incremental"|"reused"}`
+  counts completed history extraction by strategy, including reuse of the
+  stored facts for an unchanged head. All three series start at zero.
+  A previously published immutable revision can bypass the history stage
+  entirely; this publication fast path does not increment either counter.
+- `yggdrasil_index_history_commits_walked_total` counts commits freshly walked
+  by git log, not those loaded from stored facts. Incremental walks add only
+  newly reachable commits; a reused walk adds zero.
+
+These process-local counters and the history stage timing distinguish
+incremental history from a full walk (for example, on the first index or
+after a history rewrite).
 
 Shard-cache corruption remains `yggdrasil_shard_cache_evictions_total`; LRU
 capacity removals use the distinct
