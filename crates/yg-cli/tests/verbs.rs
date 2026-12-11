@@ -874,6 +874,34 @@ async fn a_cursor_is_bound_to_the_member_and_the_sweep_keeps_live_handles() {
 }
 
 #[tokio::test]
+async fn an_api_server_sweeps_expired_cursors_when_it_starts() {
+    let mut h = five_symbol_harness().await;
+    h.add_repo().await;
+    h.sync_and_index().await;
+    let id = format!("file:{}:lib.go", h.qualifier());
+    let request = json!({"id": id, "limit": 1});
+    let expiring = h.verb_ok("neighbors", request.clone()).await;
+    let live = h.verb_ok("neighbors", request).await;
+    h.expire_cursor(next_cursor(&expiring).expect("a second page"))
+        .await;
+    assert_eq!(h.cursor_rows().await, 2);
+
+    h.restart_server().await;
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.cursor_rows().await != 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the starting server never swept the expired cursor"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let cursor = next_cursor(&live).expect("a second page");
+    h.verb_ok("neighbors", json!({"id": id, "limit": 1, "cursor": cursor}))
+        .await;
+}
+
+#[tokio::test]
 async fn a_cursor_resumes_on_another_api_process_and_survives_server_restart() {
     let mut h = five_symbol_harness().await;
     h.add_repo().await;

@@ -77,7 +77,7 @@ never connects — cannot report it:
 | `YG_POLL_INTERVAL` | `300` | Seconds between a repo's default-branch head checks (per-repo override: `repo add --poll-interval`) |
 | `YG_DISCOVERY_INTERVAL` | `3600` | Seconds between connected-forge org discovery reconciliations |
 | `YG_GC_GRACE` | `3600` | Seconds a superseded Shard is kept before it is garbage-collected |
-| `YG_GC_INTERVAL` | `600` | Seconds between worker GC sweeps for superseded Shards, old jobs, and expired rows in `cursors` |
+| `YG_GC_INTERVAL` | `600` | Seconds between worker GC sweeps for superseded Shards and old jobs |
 | `YG_ORPHAN_RECONCILE_INTERVAL` | `3600` | Seconds between object-storage scans for rowless Shard prefixes |
 | `YG_JOB_RETENTION` | `604800` | Seconds a terminal job row is kept before the GC cadence removes it (bounds queue-table growth) |
 

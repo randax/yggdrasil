@@ -526,6 +526,17 @@ impl Harness {
         body
     }
 
+    /// How many cursor rows the shared database holds, live or expired.
+    pub async fn cursor_rows(&self) -> i64 {
+        let pool = sqlx::PgPool::connect(&format!("{DEV_POSTGRES}/{}", self.db_name))
+            .await
+            .unwrap();
+        sqlx::query_scalar("SELECT count(*) FROM cursors")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    }
+
     /// Age a minted cursor in the shared database without changing its binding.
     pub async fn expire_cursor(&self, handle: &str) {
         use sha2::Digest;

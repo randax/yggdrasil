@@ -316,15 +316,15 @@ async fn serve_with_metrics_registry_and_protection(
         .with_context(|| format!("binding {}", config.listen))?;
     let local_addr = listener.local_addr()?;
     let (shutdown, shutdown_requested) = oneshot::channel::<config::ServerShutdown>();
+    let cursor_sweep = tokio::spawn(sweep_expired_cursors(cursor_control));
     let handle = tokio::spawn(async move {
         let result = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
-                // Stop cursor maintenance when the API starts draining.
-                tokio::select! {
-                    biased;
-                    _ = shutdown_requested => {},
-                    _ = sweep_expired_cursors(&cursor_control) => {},
-                }
+                // A dropped sender is a shutdown request too. Cursor
+                // maintenance is its own task, stopped when the API
+                // starts draining, so it can never end the server.
+                let _ = shutdown_requested.await;
+                cursor_sweep.abort();
             })
             .await;
         if let Err(e) = &result {
@@ -342,7 +342,9 @@ async fn serve_with_metrics_registry_and_protection(
 
 const CURSOR_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
 
-async fn sweep_expired_cursors(control: &ControlPlane) {
+/// Cursors are minted only by API-serving processes, so those remove
+/// the expired ones: once at start, then on an interval.
+async fn sweep_expired_cursors(control: ControlPlane) {
     loop {
         match control.delete_expired_cursors().await {
             Ok(cursors) if cursors > 0 => tracing::debug!(cursors, "removed expired cursors"),
