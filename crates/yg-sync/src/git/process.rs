@@ -22,6 +22,11 @@ pub(super) fn git_command() -> tokio::process::Command {
     // The explicit option also rejects Git versions that predate it
     // instead of silently ignoring an unsupported environment variable.
     command.arg("--no-lazy-fetch").env("GIT_NO_LAZY_FETCH", "1");
+    // A fetch ends with auto-maintenance, detached by default: it would
+    // keep writing the mirror, and taking git's lock files, after the
+    // caller released the mirror lock. Keep it in the foreground.
+    command.args(["-c", "gc.autoDetach=false"]);
+    command.args(["-c", "maintenance.autoDetach=false"]);
     command.kill_on_drop(true);
     command
 }

@@ -136,7 +136,8 @@ database Shard pointers cannot outpace the stored objects.
 Workers repair their own mirrors in `server-git-cache`: stale git lock files
 are removed before each fetch, and a mirror git reports as damaged is
 re-cloned once its remote answers. A mirror git cannot open at all (for
-example an unparseable `config`) is not judged damaged, so its jobs keep
+example an unparseable `config`, `packed-refs` or `shallow` file) is not
+judged damaged, so its jobs keep
 failing with git's own error; delete that repo's `<repo id>.git` directory
 from the cache and the next job clones it afresh.
 

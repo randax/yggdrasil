@@ -7,6 +7,7 @@ use anyhow::Context;
 use super::git_says_yes;
 use super::process::{GitOperation, GitRun};
 use super::source::{BRANCH_REFSPEC, MirrorSource, depth_args};
+use super::stale_locks::sweep_stale_locks;
 
 /// The config key a partial clone leaves behind; every later fetch
 /// reuses the filter it names.
@@ -23,6 +24,9 @@ pub(crate) async fn refetch_unfiltered(
     source: &MirrorSource<'_>,
 ) -> anyhow::Result<()> {
     let depth_arg = source.depth_arg();
+    // The index job reaches this without a sync, so nothing else has
+    // cleared locks a killed fetch left behind.
+    sweep_stale_locks(mirror).await;
     // --refetch: negotiate as a fresh clone would, or the server sends
     // nothing for commits the mirror already has. --no-filter overrides
     // the configured filter for this fetch.
